@@ -77,7 +77,9 @@ struct ContentView: View {
             .modifier(PDFViewerModifier())
             .modifier(MenuBarImportHandlerModifier())
             .modifier(DragStateModifier())
+#if !CODEX_DESKTOP
             .modifier(StartupSyncModifier())
+#endif
             .modifier(CoreDataMigrationModifier())
             .modifier(ActiveFileSwitchBlockedToastModifier(fileState: fileState))
             .environmentObject(fileState)

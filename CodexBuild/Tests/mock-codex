@@ -1,0 +1,13 @@
+#!/bin/bash
+set -eu
+case "$1" in --version) echo codex-mock; exit 0;; login) exit 0;; esac
+while [ "$1" != "--output-last-message" ]; do shift; done
+if grep -q 'Current request: 给上一版' ; then
+cat >"$2" <<'JSON'
+{"message":"保留成功路径，并添加了支付失败后的取消订单分支。","nodes":[{"id":"1","label":"下单","shape":"ellipse","color":"blue","column":0,"row":0},{"id":"2","label":"支付","shape":"diamond","color":"violet","column":1,"row":0},{"id":"3","label":"发货","shape":"rectangle","color":"blue","column":2,"row":0},{"id":"4","label":"签收","shape":"ellipse","color":"green","column":3,"row":0},{"id":"5","label":"取消订单","shape":"ellipse","color":"pink","column":1,"row":1}],"edges":[{"from":"1","to":"2","label":""},{"from":"2","to":"3","label":"成功"},{"from":"3","to":"4","label":""},{"from":"2","to":"5","label":"失败"}]}
+JSON
+else
+cat >"$2" <<'JSON'
+{"message":"订单从下单开始，经过支付和发货，最终由收件人签收。","nodes":[{"id":"1","label":"下单","shape":"rectangle","color":"blue","column":0,"row":0},{"id":"2","label":"支付","shape":"rectangle","color":"blue","column":1,"row":0},{"id":"3","label":"发货","shape":"rectangle","color":"blue","column":2,"row":0},{"id":"4","label":"签收","shape":"rectangle","color":"green","column":3,"row":0}],"edges":[{"from":"1","to":"2","label":""},{"from":"2","to":"3","label":""},{"from":"3","to":"4","label":""}]}
+JSON
+fi

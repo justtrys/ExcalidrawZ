@@ -16,6 +16,10 @@ import ChocofordEssentials
 final class FileState: ObservableObject {
     let logger = Logger(label: "FileState")
 
+#if os(macOS) && CODEX_DESKTOP
+    @MainActor lazy var codexChat = CodexChatSession()
+#endif
+
     private let openInPlaceAccessStore = OpenInPlaceAccessStore()
     
     var stateUpdateQueue: DispatchQueue = DispatchQueue(label: "StateUpdateQueue")
@@ -448,6 +452,9 @@ final class FileState: ObservableObject {
     @MainActor
     private func applyActiveFile(_ newValue: ActiveFile?) {
         let previousActiveFile = currentActiveFile
+#if os(macOS) && CODEX_DESKTOP
+        if previousActiveFile?.id != newValue?.id { codexChat.clear() }
+#endif
         let previousConversationScope = previousActiveFile?.aiConversationFileScope
         let nextConversationScope = newValue?.aiConversationFileScope
         if previousConversationScope != nextConversationScope {

@@ -5,6 +5,14 @@
   <h3>A native Excalidraw client for macOS, iPadOS, and iOS. Powered by SwiftUI.</h3>
 </div>
 
+## Codex sidebar for macOS
+
+这个分支基于 ExcalidrawZ 2.5.1。点击画布右侧的星光按钮，选择 **Codex**，即可用已登录的本机 Codex CLI 对话、预览和生成可编辑的图形。点击齿轮可配置 CLI 路径、模型和推理强度。
+
+[中文使用说明](CodexBuild/GettingStarted.txt) · [独立 macOS 构建、测试和限制](CodexBuild/README.md)
+
+Build **ExcalidrawZ Codex** with the [local build scripts](CodexBuild/README.md). The App Store and upstream release links below refer to the original application.
+
 ![GitHub](https://img.shields.io/github/license/chocoford/ExcalidrawZ) [![Twitter](https://img.shields.io/twitter/url/https/twitter.com/cloudposse.svg?style=social&label=Follow%20%40Chocoford)](https://x.com/Chocoford_) [![Discord](https://img.shields.io/discord/944160092914319361)](https://discord.gg/aCv6w4HxDg)
 
 <a href="https://www.chocoford.com/donation" target="_blank"><img src="https://github.com/chocoford/chocoford/blob/main/public/Donation%20Button.png?raw=true" alt="Donation to Chocoford" style="height: 60px !important;"></a>

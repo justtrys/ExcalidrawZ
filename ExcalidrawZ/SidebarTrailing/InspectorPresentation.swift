@@ -141,6 +141,11 @@ struct InspectorPresentationModifier: ViewModifier {
             )
         )
 #endif
+#if os(macOS) && CODEX_DESKTOP
+        .onChange(of: lockedContentState.activeFileLockState) { _, state in
+            if state != .plaintext { fileState.codexChat.clear() }
+        }
+#endif
         .watch(value: lockedContentState.activeFileLockState) { lockState in
             guard lockState == .locked,
                   layoutState.isInspectorPresented else { return }
@@ -163,7 +168,11 @@ struct InspectorPresentationModifier: ViewModifier {
     private func inspectorContent() -> some View {
         switch layoutState.activeInspectorTab {
             case .aiChat:
+#if os(macOS) && CODEX_DESKTOP
+                CodexChatView(session: fileState.codexChat)
+#else
                 AIChatView()
+#endif
             case .library:
                 LibraryView(librariesToImport: $librariesToImport)
             case .history:

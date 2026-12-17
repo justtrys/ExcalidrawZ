@@ -189,6 +189,10 @@ struct GeneralSettingsView: View {
 #endif // os(macOS) && !APP_STORE
         
         Section {
+#if CODEX_DESKTOP
+            Label("ExcalidrawZ Codex 使用独立的本机资料库", systemImage: "internaldrive")
+                .foregroundStyle(.secondary)
+#else
             Toggle(
                 .localizable(.settingsICloudToggleDisable),
                 isOn: Binding {
@@ -199,6 +203,7 @@ struct GeneralSettingsView: View {
                 }
             )
             .modifier(ToggleICloudSyncingModifier())
+#endif
         } header: {
             Text(localizable: .settingsICloudTitle)
         }

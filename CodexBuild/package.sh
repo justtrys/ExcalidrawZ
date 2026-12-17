@@ -1,0 +1,36 @@
+#!/bin/bash
+# Package only the production build and verify the contents of the mounted image.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+unset CODEX_CANVAS_TEST
+/usr/bin/python3 CodexBuild/bundle.py
+app="ExcalidrawZ Codex.app"
+arch="$(lipo -archs ".build/dist/$app/Contents/MacOS/ExcalidrawZ")"
+image="ExcalidrawZ-Codex-2.5.1-$arch.dmg"
+work="$(mktemp -d "$PWD/.build/dmg-XXXXXX")"
+mkdir "$work/stage" "$work/mount"
+mounted=no
+cleanup() {
+    if [[ "$mounted" == yes ]]; then hdiutil detach "$work/mount" || return; fi
+    /usr/bin/python3 -c 'import shutil,sys; shutil.rmtree(sys.argv[1])' "$work"
+}
+trap cleanup EXIT
+ditto ".build/dist/$app" "$work/stage/$app"
+ln -s /Applications "$work/stage/Applications"
+cp CodexBuild/GettingStarted.txt "$work/stage/使用说明.txt"
+hdiutil create -volname "ExcalidrawZ Codex" -srcfolder "$work/stage" \
+    -format UDZO -fs HFS+ "$work/$image"
+hdiutil verify "$work/$image"
+hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mount" "$work/$image"
+mounted=yes
+contents="$work/mount/$app/Contents"
+test "$(readlink "$work/mount/Applications")" = /Applications
+test "$(plutil -extract CFBundleIdentifier raw "$contents/Info.plist")" = io.github.justtrys.ExcalidrawZCodex
+test -f "$contents/Resources/excalidraw-latest/index.html"
+test -f "$work/mount/使用说明.txt"
+codesign --verify --deep --strict --verbose=2 "$work/mount/$app"
+cmp "$contents/MacOS/ExcalidrawZ" ".build/dist/$app/Contents/MacOS/ExcalidrawZ"
+hdiutil detach "$work/mount"
+mounted=no
+mv "$work/$image" ".build/$image"
+(cd .build && shasum -a 256 "$image" | tee "$image.sha256")
