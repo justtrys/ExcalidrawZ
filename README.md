@@ -7,9 +7,11 @@
 
 ## Codex sidebar for macOS
 
-这个分支基于 ExcalidrawZ 2.5.1。点击画布右侧的星光按钮，选择 **Codex**，即可用已登录的本机 Codex CLI 对话、预览和生成可编辑的图形。点击齿轮可配置 CLI 路径、模型和推理强度。
+**ExcalidrawZ Codex 2.6.0** 基于上游 2.5.1。点开右侧星光按钮，用本机已登录的 Codex CLI 生成可编辑图形。聊天框会读取可用模型、图片能力和推理强度。运行时配置在侧栏齿轮或「设置 → AI」。
 
-[中文使用说明](CodexBuild/GettingStarted.txt) · [独立 macOS 构建、测试和限制](CodexBuild/README.md)
+可以粘贴截图、拖入图片或框选后引用。预览支持六种布局和四套配色，换风格在本机完成。确认后可新增图形，或替换所引用的原图。未提交的预览不会写入画布。
+
+[快速上手](CodexBuild/GettingStarted.txt) · [六张可编辑样例和提示词](CodexBuild/Examples/README.md) · [构建、测试和限制](CodexBuild/README.md)
 
 Build **ExcalidrawZ Codex** with the [local build scripts](CodexBuild/README.md). The App Store and upstream release links below refer to the original application.
 

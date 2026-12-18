@@ -191,7 +191,15 @@ struct SettingsView: View {
             case .cloudStorage:
                 CloudStorageSettingsView()
             case .ai:
+#if os(macOS) && CODEX_DESKTOP
+                VStack(spacing:0) {
+                    CodexSettingsEntry()
+                    Divider()
+                    AISettingsView()
+                }
+#else
                 AISettingsView()
+#endif
 #if os(macOS)
             case .fonts:
                 FontsSettingsView()

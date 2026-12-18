@@ -112,6 +112,9 @@ for p in Path('ExcalidrawZ').rglob('*.swift'):
     if src/p.name in staged:
         raise ValueError('Duplicate file name in SwiftPM staging: '+p.name)
     if testing:
+        s=s.replace('127.0.0.1:18487/', '127.0.0.1:28487/')
+        s=s.replace('port: UInt16 = 18487','port: UInt16 = 28487')
+        s=s.replace('defaultPort: UInt16 = 18490','defaultPort: UInt16 = 28490')
         s=s.replace('appendingPathComponent("ExcalidrawZ Codex','appendingPathComponent("'+app_folder)
         s=s.replace('appending(path: "ExcalidrawZ Codex','appending(path: "'+app_folder)
     write(src/p.name,s)

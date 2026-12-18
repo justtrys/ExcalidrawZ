@@ -94,7 +94,7 @@ for key in list(info):
         del info[key]
 for item in info['CFBundleDocumentTypes']: item['LSHandlerRank']='Alternate'
 info.update(CFBundleExecutable='ExcalidrawZ',CFBundleIdentifier='io.github.justtrys.ExcalidrawZCodex',
-            CFBundleShortVersionString='2.5.1',CFBundleVersion='119.1',CFBundleName=name,
+            CFBundleShortVersionString='2.6.0',CFBundleVersion='120.0',CFBundleName=name,
             CFBundleDisplayName=name,CFBundleDevelopmentRegion='en',CFBundlePackageType='APPL',
             CFBundleIconFile=installed['CFBundleIconFile'],NSHighResolutionCapable=True,LSMinimumSystemVersion='15.0',
             NSPrincipalClass='NSApplication',NSHumanReadableCopyright='ExcalidrawZ © Chocoford · Codex community build')

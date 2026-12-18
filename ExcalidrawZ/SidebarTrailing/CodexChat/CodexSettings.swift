@@ -2,85 +2,126 @@
 import SwiftUI
 import AppKit
 
-struct CodexSettings: View {
-    @Environment(\.dismiss) private var dismiss
-    @Binding var runtime: CodexRuntime
-    @State private var status = ""
-    @State private var success = false
-    @State private var checking = false
-    @State private var checkTask: Task<Void,Never>?
+struct CodexSettingsEntry: View {
+    @ObservedObject private var connection = CodexConnection.shared
+    @State private var presented = false
 
     var body: some View {
-        VStack(alignment:.leading, spacing:16) {
-            Label("Codex 运行时", systemImage:"terminal")
-                .font(.title2.bold())
-            Text("使用这台 Mac 上的 Codex CLI 和它的登录状态。无需登录 ExcalidrawZ。")
-                .foregroundStyle(.secondary)
-            VStack(alignment:.leading,spacing:6) {
-                Text("可执行文件").fontWeight(.medium)
-                HStack {
-                    TextField("自动查找 codex", text:$runtime.executable)
-                    Button("选择…") {
-                        let panel = NSOpenPanel()
-                        panel.canChooseDirectories = false
-                        panel.allowsMultipleSelection = false
-                        panel.showsHiddenFiles = true
-                        if panel.runModal() == .OK, let url = panel.url { runtime.executable = url.path }
-                    }
-                }
-                Text((try? runtime.resolve().path) ?? "未找到 CLI，请选择可信的 codex 可执行文件。")
-                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-            }
-            HStack(spacing:16) {
-                VStack(alignment:.leading,spacing:6) {
-                    Text("模型").fontWeight(.medium)
-                    TextField("使用 Codex 默认模型",text:$runtime.model)
-                }
-                VStack(alignment:.leading,spacing:6) {
-                    Text("推理强度").fontWeight(.medium)
-                    Picker("推理强度",selection:$runtime.effort) {
-                        Text("默认").tag("")
-                        Text("低").tag("low")
-                        Text("中").tag("medium")
-                        Text("高").tag("high")
-                        Text("极高").tag("xhigh")
-                    }.labelsHidden().frame(width:112)
-                }
-            }
+        HStack {
+            Label("聊天运行时",systemImage:"terminal")
+            Spacer()
+            Text(connection.useCodex ? "Codex CLI" : "内置 AI").foregroundStyle(.secondary)
+            Button("配置…") { presented = true }
+        }.padding(.horizontal,20).padding(.vertical,12)
+            .sheet(isPresented:$presented) { CodexSettings() }
+    }
+}
+
+struct CodexSettings: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var connection = CodexConnection.shared
+    @State private var manualPath = ""
+    @State private var showManual = false
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:16) {
             HStack {
-                Button("检测登录") {
-                    checking = true
-                    checkTask = Task {
-                        defer { checking = false }
-                        do {
-                            let version = try await runtime.check()
-                            success = true
-                            status = "已登录 · \(version)"
-                        } catch {
-                            success = false
-                            status = error.localizedDescription
-                        }
-                    }
-                }.disabled(checking)
-                if checking { ProgressView().controlSize(.small) }
-                else if !status.isEmpty {
-                    Text(status).font(.callout).foregroundStyle(success ? Color.green : Color.orange)
-                        .textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
-                }
+                Label("聊天运行时",systemImage:"slider.horizontal.3").font(.title2.bold())
+                Spacer()
+                Picker("运行时",selection:$connection.useCodex) {
+                    Text("Codex CLI").tag(true)
+                    Text("内置 AI").tag(false)
+                }.labelsHidden().pickerStyle(.segmented).frame(width:200)
             }
             Divider()
-            Text("发送时会把消息、最近的对话和你主动附加的选区文字与布局交给 Codex，使用 Codex 账号的额度。关闭应用或切换文件后清空当前对话。")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            if connection.useCodex {
+                Text("使用本机 Codex 的登录状态和额度。模型与推理强度可直接在聊天框中切换。")
+                    .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                VStack(alignment:.leading,spacing:9) {
+                    HStack {
+                        Text("Codex CLI").fontWeight(.semibold)
+                        Spacer()
+                        Button("自动查找") { showManual = false; connection.changeExecutable("") }
+                        Button("输入路径…") {
+                            manualPath = connection.executable
+                            showManual.toggle()
+                        }
+                        Button("选择文件…") { choose() }
+                    }
+                    if showManual {
+                        HStack {
+                            TextField("可信 codex 的绝对路径",text:$manualPath).textFieldStyle(.roundedBorder)
+                            Button("应用并检测") {
+                                connection.changeExecutable(manualPath.trimmingCharacters(in:.whitespacesAndNewlines))
+                                showManual = false
+                            }
+                        }
+                    }
+                    Text((try? connection.runtime.resolve().path) ?? "未找到可用的 Codex CLI。")
+                        .font(.callout).textSelection(.enabled).foregroundStyle(.secondary)
+                        .lineLimit(2).truncationMode(.middle)
+                    HStack(spacing:8) {
+                        if connection.loading {
+                            ProgressView().controlSize(.small)
+                            Text("正在检查登录状态和可用模型…")
+                        } else if let error = connection.error {
+                            Text(error).foregroundStyle(.orange).textSelection(.enabled)
+                        } else if !connection.models.isEmpty {
+                            Label("已连接 · \(connection.version) · \(connection.models.count) 个可用模型",
+                                  systemImage:"checkmark.circle.fill").foregroundStyle(.green)
+                        }
+                        Spacer()
+                        Button("刷新模型") { connection.refresh(force:true) }.disabled(connection.loading)
+                    }.font(.callout).fixedSize(horizontal:false,vertical:true)
+                }
+                Divider()
+                VStack(alignment:.leading,spacing:8) {
+                    HStack {
+                        Text("绘图偏好").fontWeight(.semibold)
+                        Spacer()
+                        Text("\(connection.direction.count) / 600").font(.caption).foregroundStyle(.secondary)
+                    }
+                    TextField("例如，使用简体中文，主路径从左到右。每组最多 4 个节点，保留关键接口名。",
+                              text:$connection.direction,axis:.vertical)
+                        .textFieldStyle(.roundedBorder).lineLimit(3...5)
+                        .onChange(of:connection.direction) { _,text in
+                            if text.count > 600 { connection.direction = String(text.prefix(600)) }
+                        }
+                    Text("这些偏好会随每条消息发送。图片和选区只在你附加时发送。切换文件或退出应用后，当前对话会清空。")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+            } else {
+                Text("使用 ExcalidrawZ 自带的 AI 聊天，其登录、购买和版本限制保持不变。可随时在这里切回 Codex。")
+                    .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
             HStack {
-                Button("恢复默认") { runtime = CodexRuntime() }
+                if connection.useCodex {
+                    Button("恢复默认") {
+                        showManual = false
+                        connection.style = .auto
+                        connection.palette = .studio
+                        connection.direction = ""
+                        connection.select("")
+                        connection.chooseEffort("")
+                        connection.changeExecutable("")
+                    }
+                }
                 Spacer()
                 Button("完成") { dismiss() }.keyboardShortcut(.defaultAction)
             }
+        }.padding(24).frame(width:510).task { connection.refresh() }
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.message = "请选择可信的 Codex 可执行文件。应用会运行它来读取可用模型。"
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        if panel.runModal() == .OK, let url = panel.url {
+            showManual = false
+            connection.changeExecutable(url.path)
         }
-        .padding(24).frame(width:465)
-        .textFieldStyle(.roundedBorder)
-        .onChange(of:runtime) { _,_ in checkTask?.cancel(); status = "" }
-        .onDisappear { checkTask?.cancel() }
     }
 }
 #endif

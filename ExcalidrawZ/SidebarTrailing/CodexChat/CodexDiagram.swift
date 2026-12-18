@@ -31,6 +31,7 @@ struct CodexDiagram: Codable, Equatable {
         let color: Tint
         let column: Int
         let row: Int
+        var detail: String? = nil
     }
     struct Edge: Codable, Equatable {
         let from: String
@@ -40,17 +41,23 @@ struct CodexDiagram: Codable, Equatable {
     let message: String
     let nodes: [Node]
     let edges: [Edge]
+    var title: String? = nil
+    var subtitle: String? = nil
+    var layout: CodexStyle? = nil
+    var groups: [String]? = nil
 
     static let schema = #"""
     {
-      "type":"object", "additionalProperties":false, "required":["message","nodes","edges"],
+      "type":"object", "additionalProperties":false, "required":["message","title","subtitle","layout","groups","nodes","edges"],
       "properties":{
-        "message":{"type":"string"},
+        "message":{"type":"string"},"title":{"type":"string"},"subtitle":{"type":"string"},
+        "layout":{"type":"string","enum":["flow","architecture","mind","swimlane","timeline","sketch"]},
+        "groups":{"type":"array","items":{"type":"string"}},
         "nodes":{"type":"array","items":{
           "type":"object","additionalProperties":false,
-          "required":["id","label","shape","color","column","row"],
+          "required":["id","label","detail","shape","color","column","row"],
           "properties":{
-            "id":{"type":"string"},"label":{"type":"string"},
+            "id":{"type":"string"},"label":{"type":"string"},"detail":{"type":"string"},
             "shape":{"type":"string","enum":["rectangle","ellipse","diamond","text"]},
             "color":{"type":"string","enum":["blue","green","violet","orange","pink","gray"]},
             "column":{"type":"integer"},"row":{"type":"integer"}
@@ -66,7 +73,8 @@ struct CodexDiagram: Codable, Equatable {
 
     static func decode(_ data: Data) throws -> Self {
         guard data.count <= 128_000, let reply = try? JSONDecoder().decode(Self.self, from: data),
-              reply.message.count <= 8000,
+              reply.message.count <= 8000, (reply.title?.count ?? 0) <= 100, (reply.subtitle?.count ?? 0) <= 240,
+              (reply.groups?.count ?? 0) <= 48, reply.groups?.allSatisfy({ $0.count <= 50 }) != false,
               !reply.nodes.isEmpty || !reply.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               reply.nodes.count <= 48, reply.edges.count <= 72 else {
             throw CodexIssue.problem("未收到有效回复。请简化描述后重试。")
@@ -77,7 +85,7 @@ struct CodexDiagram: Codable, Equatable {
                   node.id.count <= 64, ids.insert(node.id).inserted,
                   (0..<48).contains(node.column), (0..<48).contains(node.row),
                   !node.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  node.label.count <= 100 else {
+                  node.label.count <= 100, (node.detail?.count ?? 0) <= 130 else {
                 throw CodexIssue.problem("图中有重复编号或无效节点，请让 Codex 简化图形。")
             }
         }
@@ -90,90 +98,8 @@ struct CodexDiagram: Codable, Equatable {
         return reply
     }
 
-    /// Compact empty grid tracks and resolve colliding model placements locally.
-    /// IDs from the model are only lookup keys, never live Excalidraw IDs.
-    func skeletons() -> [[String: Any]] {
-        let cols = Array(Set(nodes.map(\.column))).sorted()
-        let rows = Array(Set(nodes.map(\.row))).sorted()
-        var occupied = Set<Int>()
-        let width = 210, height = 112
-        let dx = 330, dy = 208
-        var items = [[String: Any]]()
-        var positions = [String: (x: Int, y: Int, id: String)]()
-        for (index,node) in nodes.enumerated() {
-            let col = cols.firstIndex(of: node.column) ?? 0
-            var row = rows.firstIndex(of: node.row) ?? 0
-            while !occupied.insert(row * 64 + col).inserted { row += 1 }
-            let x = col * dx, y = row * dy
-            let id = "n\(index)"
-            positions[node.id] = (x,y,id)
-            let palette = node.color.colors
-            let isText = node.shape == .text
-            let fontSize = node.label.count > 20 ? 16 : 19
-            var item: [String: Any] = [
-                "id": id, "type": node.shape.rawValue, "x": x, "y": y,
-                "width": width, "height": height, "roughness": 1, "strokeWidth": 2,
-                "strokeColor": palette.ink, "fillStyle": "solid"
-            ]
-            let label: [String: Any] = ["text": node.label, "fontFamily": 2, "fontSize": fontSize,
-                                        "textAlign": "center", "verticalAlign": "middle", "strokeColor": palette.ink]
-            if isText {
-                item.merge(label) { _, new in new }
-                item["y"] = y + (height - fontSize) / 2
-                item["height"] = nil
-            } else {
-                item["backgroundColor"] = palette.fill
-                item["label"] = label
-                if node.shape == .rectangle { item["roundness"] = ["type":3] }
-            }
-            items.append(item)
-        }
-        for edge in edges {
-            guard let a = positions[edge.from], let b = positions[edge.to] else { continue }
-            let sx = (b.x - a.x).signum(), sy = (b.y - a.y).signum()
-            let ax = a.x + width/2, ay = a.y + height/2
-            let bx = b.x + width/2, by = b.y + height/2
-            let spanX = abs(b.x - a.x), spanY = abs(b.y - a.y)
-            let horizontal = sy == 0 || (spanX == dx && (spanY > dy || cols.count >= rows.count))
-            var points: [[Int]]
-            if spanX > dx && spanY > dy {
-                // Both axes span intervening cells. Turn in the gaps so
-                // the line never goes through an intermediate node.
-                let laneX = ax + sx*dx/2, laneY = by - sy*dy/2
-                points = [[ax+sx*(width/2+6),ay],[laneX,ay],[laneX,laneY],
-                          [bx,laneY],[bx,by-sy*(height/2+6)]]
-            } else if horizontal && spanX > dx && sy == 0 {
-                let lane = ay - dy/2
-                points = [[ax,ay-height/2-6],[ax,lane],[bx,lane],[bx,by-height/2-6]]
-            } else if !horizontal && spanY > dy && sx == 0 {
-                let lane = ax + dx/2
-                points = [[ax+width/2+6,ay],[lane,ay],[lane,by],[bx+width/2+6,by]]
-            } else if horizontal {
-                points = [[ax+sx*(width/2+6),ay],[bx-sx*(width/2+6),by]]
-                if sy != 0 {
-                    let lane = ax + sx*dx/2
-                    points.insert(contentsOf:[[lane,ay],[lane,by]], at:1)
-                }
-            } else {
-                points = [[ax,ay+sy*(height/2+6)],[bx,by-sy*(height/2+6)]]
-                if sx != 0 {
-                    let lane = ay + sy*dy/2
-                    points.insert(contentsOf:[[ax,lane],[bx,lane]], at:1)
-                }
-            }
-            let x = points[0][0], y = points[0][1]
-            var arrow: [String: Any] = [
-                "type":"arrow", "x":x, "y":y, "start":["id":a.id], "end":["id":b.id],
-                "points":points.map { [$0[0]-x,$0[1]-y] },
-                "strokeColor":"#495057", "strokeWidth":2, "roughness":0,
-                "endArrowhead":"arrow", "roundness":["type":2]
-            ]
-            if !edge.label.isEmpty {
-                arrow["label"] = ["text":edge.label, "fontSize":15, "fontFamily":2] as [String:Any]
-            }
-            items.append(arrow)
-        }
-        return items
+    func skeletons(style: CodexStyle = .auto, palette: CodexPalette = .studio) -> [[String:Any]] {
+        palette.apply(to:CodexLayout(diagram:self, style:style).make())
     }
 }
 #endif

@@ -53,16 +53,20 @@ enum CanvasSmoke {
             func elements() async throws -> [[String:Any]] {
                 try await core.webView.callAsyncJavaScript("return window.excalidrawZHelper.getElements()",arguments:[:],contentWorld:.page) as? [[String:Any]] ?? []
             }
-            func render(_ name:String) throws {
-                let view = CodexChatView(session:session).environmentObject(state).environmentObject(layout)
-                    .environmentObject(locks).frame(width:350,height:770).background(Color(nsColor:.windowBackgroundColor))
-                let host = NSHostingView(rootView:view)
-                host.frame=NSRect(x:0,y:0,width:350,height:770)
+            func shot<Content:View>(_ view:Content,_ name:String,_ width:CGFloat,_ height:CGFloat) throws {
+                let host = NSHostingView(rootView:view.frame(width:width,height:height)
+                    .background(Color(nsColor:.windowBackgroundColor)))
+                host.frame=NSRect(x:0,y:0,width:width,height:height)
                 host.layoutSubtreeIfNeeded()
                 if let rep = host.bitmapImageRepForCachingDisplay(in:host.bounds) {
                     host.cacheDisplay(in:host.bounds,to:rep)
                     try rep.representation(using:.png,properties:[:])?.write(to:dir.appendingPathComponent(name+".png"))
                 }
+            }
+            func render(_ name:String,_ width:CGFloat = 350,_ height:CGFloat = 770) throws {
+                let view = CodexChatView(session:session).environmentObject(state).environmentObject(layout)
+                    .environmentObject(locks)
+                try shot(view,name,width,height)
             }
             layout.activeInspectorTab = .aiChat
             layout.isInspectorPresented = true
@@ -95,13 +99,148 @@ enum CanvasSmoke {
                 exit(0)
             }
             try require(try await elements().isEmpty,"empty fixture")
-            try render("welcome")
+            let gallery = dir.appendingPathComponent("styles")
+            try FileManager.default.createDirectory(at:gallery,withIntermediateDirectories:true)
+            for style in CodexStyle.recipes {
+                let draft = style.exampleDiagram
+                let rendered = try await canvas.preview(draft,style:style)
+                let objects = try JSONSerialization.jsonObject(with:Data(rendered.elements.utf8)) as! [[String:Any]]
+                let links = objects.filter { $0["type"] as? String == "arrow" }
+                try require(links.count == draft.edges.count && links.allSatisfy {
+                    $0["startBinding"] is [String:Any] && $0["endBinding"] is [String:Any]
+                },style.rawValue+" preview bindings")
+                try rendered.drawingData().write(to:gallery.appendingPathComponent(style.rawValue+".excalidraw"))
+                if let tiff = rendered.image.tiffRepresentation, let bitmap = NSBitmapImageRep(data:tiff) {
+                    try bitmap.representation(using:.png,properties:[:])?.write(to:gallery.appendingPathComponent(style.rawValue+".png"))
+                }
+            }
+            func exportTest(_ draft:CodexDiagram,_ name:String,_ palette:CodexPalette = .studio) async throws {
+                let rendered = try await canvas.preview(draft,palette:palette)
+                guard let tiff = rendered.image.tiffRepresentation, let bitmap = NSBitmapImageRep(data:tiff) else {
+                    throw CodexIssue.problem("render test")
+                }
+                try bitmap.representation(using:.png,properties:[:])?.write(to:dir.appendingPathComponent(name+".png"))
+                try rendered.drawingData().write(to:dir.appendingPathComponent(name+".excalidraw"))
+                let objects = try JSONSerialization.jsonObject(with:Data(rendered.elements.utf8)) as! [[String:Any]]
+                let text = objects.compactMap { $0["text"] as? String }.joined().filter { !$0.isWhitespace }
+                for node in draft.nodes {
+                    for value in [node.label,node.detail ?? ""] where !value.isEmpty {
+                        guard text.contains(value.filter { !$0.isWhitespace }) else { throw CodexIssue.problem("missing label in "+name) }
+                    }
+                }
+                let ids = objects.compactMap { $0["id"] as? String }
+                try require(Set(ids).count == objects.count,name+" preserves IDs, labels and details")
+            }
+            var long = CodexStyle.architecture.exampleDiagram
+            var longNodes = long.nodes
+            longNodes[1] = .init(id:"1",label:"国际化协议转换与请求校验",shape:.rectangle,color:.blue,column:1,row:0,
+                                 detail:"Authentication & rate limits")
+            longNodes[2] = .init(id:"2",label:"从多份向量索引中并行检索",shape:.rectangle,color:.green,column:2,row:0,
+                                 detail:"Top-k 召回与去重合并")
+            longNodes[3] = .init(id:"3",label:"引用是否可用？",shape:.diamond,color:.orange,column:2,row:1,
+                                 detail:"检查文档状态")
+            long = CodexDiagram(message:"",nodes:longNodes,edges:long.edges,title:"跨语言文档查询与问答（体验版）",
+                                subtitle:"显示检索与引用路径，帮助用户核对答案及来源",layout:.architecture,
+                                groups:["请求入口","鉴权、协议转换与请求管理","检索与答案生成","原始数据与索引"])
+            try await exportTest(long,"long-architecture",.lagoon)
+            long.layout = .mind
+            try await exportTest(long,"long-mind",.clay)
+            try await exportTest(CodexStyle.flow.exampleDiagram,"monochrome",.monochrome)
+            if FileManager.default.fileExists(atPath:dir.appendingPathComponent("gallery-only").path) {
+                note("PASS done")
+                exit(0)
+            }
             let mock = dir.appendingPathComponent("mock-codex")
             let liveCLI = FileManager.default.fileExists(atPath:dir.appendingPathComponent("live-cli").path)
-            let cli = CodexRuntime(executable:liveCLI ? "" : mock.path)
-            note("CLI: "+(try await cli.check()))
-            session.input = "画一张横向的订单流程图，下单、支付、发货、签收，四个节点用箭头依次连接。"
-            session.send(runtime:cli,canvas:canvas)
+            let connection = CodexConnection.shared
+            connection.useCodex = true
+            connection.changeExecutable(liveCLI ? "" : mock.path)
+            try await waitFor(ticks:620) { !connection.loading }
+            if let error = connection.error { throw CodexIssue.problem(error) }
+            connection.select("")
+            connection.chooseEffort("")
+            connection.style = .auto
+            note("CLI: "+connection.version+" · \(connection.models.count) models")
+            guard let model = connection.models.first(where: { $0.supportsImages }) else {
+                throw CodexIssue.problem("missing vision model")
+            }
+            connection.select(model.model)
+            if model.efforts.contains("medium") { connection.chooseEffort("medium") }
+            let cli = connection.runtime
+            try require(cli.model == model.model,"model from runtime catalog selected in chat")
+            await CodexGallery.shared.load(canvas)
+            try render("welcome")
+            try render("narrow",260,670)
+            try shot(CodexSettings(),"settings",530,535)
+            try shot(CodexGallerySheet(style:.architecture,canvas:canvas,use:{_,_,_ in}),"gallery",790,568)
+            let prefs = AIChatPreferences.shared
+            prefs.setAllowsFileAccess(false,for:state.currentActiveFile)
+            var refusedSelection = false
+            do { _ = try await canvas.prepareSelection() } catch is CodexIssue { refusedSelection = true }
+            prefs.setAllowsFileAccess(true,for:state.currentActiveFile)
+            try require(refusedSelection,"AI read permission protects selection mode")
+            try require(!(try await canvas.prepareSelection()),"selection mode activates before a marquee")
+
+            // These four labels are NOT in the request. The live run must read
+            // them from pixels rendered in our isolated fixture.
+            let labels = ["下单","支付","发货","签收"]
+            let nodes = labels.enumerated().map { index,text in
+                CodexDiagram.Node(id:"n\(index)",label:text,shape:.rectangle,
+                                  color:index == 3 ? .green : .blue,column:index,row:0)
+            }
+            let edges = (0..<3).map { CodexDiagram.Edge(from:"n\($0)",to:"n\($0+1)",label:"") }
+            let source = try await canvas.preview(CodexDiagram(message:"",nodes:nodes,edges:edges))
+            let imageURL = dir.appendingPathComponent("fixture.png")
+            guard let tiff = source.image.tiffRepresentation, let bitmap = NSBitmapImageRep(data:tiff),
+                  let data = bitmap.representation(using:.png,properties:[:]) else {
+                throw CodexIssue.problem("fixture image")
+            }
+            try data.write(to:imageURL)
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let editor = CodexPromptEditor.Editor(frame:.init(x:0,y:0,width:230,height:46))
+            editor.isRichText = false
+            editor.addImages = session.add
+            board.setString("普通文本",forType:.string)
+            try require(!editor.accept(board),"plain paste remains text")
+            board.clearContents()
+            board.setData(data,forType:.png)
+            let localWindow = NSWindow(contentRect:editor.bounds,styleMask:.borderless,backing:.buffered,defer:false)
+            localWindow.isReleasedWhenClosed = false
+            localWindow.contentView = editor
+            _ = localWindow.makeFirstResponder(editor)
+            editor.pasteboard = board
+            func command(_ key:String,_ code:UInt16) -> NSEvent {
+                NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:.command,timestamp:0,
+                                 windowNumber:localWindow.windowNumber,context:nil,characters:key,
+                                 charactersIgnoringModifiers:key,isARepeat:false,keyCode:code)!
+            }
+            try require(editor.performKeyEquivalent(with:command("v",9)),"Command-V on a screenshot uses attachments")
+            var submits = 0
+            editor.submit = { submits += 1 }
+            editor.setMarkedText("han",selectedRange:NSRange(location:3,length:0),
+                                 replacementRange:NSRange(location:NSNotFound,length:0))
+            _ = editor.performKeyEquivalent(with:command("\r",36))
+            try require(editor.hasMarkedText() && submits == 0,"IME composition prevents premature send")
+            editor.unmarkText()
+            _ = editor.performKeyEquivalent(with:command("\r",36))
+            try require(submits == 1,"Command-Return submits exactly once")
+            localWindow.close()
+            try await waitFor(ticks:60) { !session.importing }
+            try require(session.images.count == 1,"pasted PNG is previewable")
+            session.images.removeAll()
+            session.drop([NSItemProvider(object:imageURL as NSURL)])
+            try await waitFor(ticks:60) { !session.importing }
+            try require(session.images.count == 1,"file drop loads an image")
+            if let textOnly = connection.models.first(where: { !$0.supportsImages }) {
+                session.send(runtime:cli,canvas:canvas,model:textOnly)
+                try require(session.issue != nil && session.messages.isEmpty && session.images.count == 1,
+                            "text-only model blocks images without losing draft")
+                session.issue = nil
+            }
+            session.input = "按参考图重绘，保持横向排列、原有的 4 个节点及 3 条箭头。不要添加分支。"
+            try render("image")
+            session.send(runtime:cli,canvas:canvas,style:.flow,model:model)
             layout.isInspectorPresented = false
             try await Task.sleep(nanoseconds:300_000_000)
             layout.isInspectorPresented = true
@@ -110,7 +249,15 @@ enum CanvasSmoke {
                 throw CodexIssue.problem(session.messages.last?.issue ?? "no preview")
             }
             try require(try await elements().isEmpty,"preview leaves scene untouched")
+            try require(labels.allSatisfy { word in initial.nodes.contains { $0.label.contains(word) } },"vision returned four reference labels")
             try render("conversation")
+            session.restyle(first,as:.timeline,on:canvas)
+            try await waitFor { !session.busy }
+            try require(session.messages.last?.style == .timeline && (session.messages.last?.preview?.elements ?? "") != preview.elements,
+                        "restyle preview without a model call")
+            try require(try await elements().isEmpty,"changing style does not edit canvas")
+            session.restyle(first,as:.flow,on:canvas)
+            try await waitFor { !session.busy }
             try preview.image.tiffRepresentation?.write(to:dir.appendingPathComponent("diagram.tiff"))
             try preview.elements.write(to:dir.appendingPathComponent("preview.json"),atomically:true,encoding:.utf8)
             session.apply(first,canvas:canvas,replace:false)
@@ -121,23 +268,56 @@ enum CanvasSmoke {
             let arrows=inserted.filter { ($0["type"] as? String)=="arrow" }
             try require(inserted.count >= 11 && arrows.count == 3,"4 shapes, labels and 3 arrows")
             try require(arrows.allSatisfy { $0["startBinding"] is [String:Any] && $0["endBinding"] is [String:Any] },"both endpoints bound")
-            let selection=try await canvas.selection()
-            try require(selection.contains("支付") && !selection.contains("file:///"),"selection includes labels, excludes file path")
+            let selected = try await canvas.captureSelection()
+            try require(selected.context.contains("支付") && !selected.context.contains("file:///"),"selection includes labels, excludes file path")
+            try require(selected.thumbnail != nil && selected.pixels != nil && selected.canReplace,"complete selection has a thumbnail and is replaceable")
+            _ = try await core.webView.callAsyncJavaScript("""
+                const h = window.excalidrawZHelper;
+                const link = h.getElements().find(e=>e.type==="arrow");
+                h.setSelectedElementIds([link.startBinding.elementId]);
+                return true;
+                """,arguments:[:],contentWorld:.page)
+            try await Task.sleep(nanoseconds:400_000_000)
+            let partial = try await canvas.captureSelection()
+            try require(partial.count == 1 && !partial.canReplace && !partial.context.contains("签收"),"partial selection omits other nodes, cannot break external bindings")
+            try await canvas.reveal(selected.stamp)
+            try await Task.sleep(nanoseconds:500_000_000)
             try await core.performUndo()
             try await Task.sleep(nanoseconds:600_000_000)
             try require(try await elements().isEmpty,"one undo removes entire insert")
             try await core.performRedo()
             try await Task.sleep(nanoseconds:600_000_000)
             try require(try await elements().count == inserted.count,"one redo restores insert")
+            try await canvas.reveal(selected.stamp)
+            try await Task.sleep(nanoseconds:350_000_000)
+            try require(try await canvas.prepareSelection(),"selection after reveal is available to chat")
+            _ = try await core.webView.callAsyncJavaScript("""
+                window.excalidrawZHelper.setSelectedElementIds([]);return true;
+                """,arguments:[:],contentWorld:.page)
+            try await Task.sleep(nanoseconds:350_000_000)
+            session.waitingForSelection = true
+            try await canvas.reveal(selected.stamp)
+            try await waitFor(ticks:90) { !session.waitingForSelection && !session.capturing }
+            try require(session.reference != nil,"live selection observer freezes next marquee")
+            guard let pinned = session.reference, pinned.canReplace else {
+                throw CodexIssue.problem(session.issue ?? "no selection card")
+            }
+            try await canvas.reveal(partial.stamp)
+            try await Task.sleep(nanoseconds:400_000_000)
+            try require(session.reference?.stamp == pinned.stamp && pinned.count > 1,"pinned reference survives a different canvas selection")
+            session.withSnapshot = true
             session.input = "给上一版加上支付失败分支，失败后走取消订单。保留成功路径。"
-            session.send(runtime:cli,canvas:canvas)
+            try render("pinned")
+            try render("pinned-narrow",260,725)
+            session.send(runtime:cli,canvas:canvas,style:.flow,model:model)
             try await waitFor { !session.busy }
             guard let second=session.messages.last, let next=second.preview else {
                 throw CodexIssue.problem(session.messages.last?.issue ?? "no revision")
             }
             try next.image.tiffRepresentation?.write(to:dir.appendingPathComponent("revision.tiff"))
             try next.drawingData().write(to:dir.appendingPathComponent("export.excalidraw"))
-            try render("followup")
+            try render("followup",365,1040)
+            try require(second.reference?.stamp == pinned.stamp && second.withSnapshot,"message targets original citation")
             if let stamp = session.lastInsert {
                 try stamp.write(to:dir.appendingPathComponent("stamp.json"),atomically:true,encoding:.utf8)
             }
@@ -149,7 +329,7 @@ enum CanvasSmoke {
             try await Task.sleep(nanoseconds:900_000_000)
             let revised = try await elements()
             let oldIDs = Set(inserted.compactMap { $0["id"] as? String })
-            try require(revised.count > inserted.count && revised.allSatisfy { !oldIDs.contains($0["id"] as? String ?? "") },"follow-up replaces only previous generated elements")
+            try require(revised.contains { ($0["text"] as? String)?.contains("取消") == true } && revised.allSatisfy { !oldIDs.contains($0["id"] as? String ?? "") },"follow-up replaces only previous generated elements")
             try await core.performUndo()
             try await Task.sleep(nanoseconds:600_000_000)
             try require(try await elements().count == inserted.count,"undo revision restores initial draft")
@@ -172,6 +352,26 @@ enum CanvasSmoke {
                 try await core.performUndo()
                 try await Task.sleep(nanoseconds:600_000_000)
             }
+            // Selecting an embedded picture includes only its cropped, rasterized
+            // pixels. Source image data and document paths must stay out of JSON.
+            _ = try await core.webView.callAsyncJavaScript("""
+                const h = window.excalidrawZHelper;
+                const fileId = "qa_0001", now = Date.now();
+                h._api.addFiles([{id:fileId,dataURL:"data:image/png;base64,"+png,mimeType:"image/png",created:now,lastRetrieved:now}]);
+                const image = h.createImage({x:600,y:900,fileId,width:600,height:80,status:"saved"});
+                h.addElements(image,{captureUpdate:"IMMEDIATELY"});
+                h.setSelectedElementIds([image[0].id]);
+                return true;
+                """,arguments:["png":data.base64EncodedString()],contentWorld:.page)
+            try await Task.sleep(nanoseconds:550_000_000)
+            let picture = try await canvas.captureSelection()
+            try require(picture.includesImage && (picture.pixels?.count ?? 0) > 1800 &&
+                        !picture.context.contains("data:image") && !picture.context.contains("file:") &&
+                        !picture.context.contains("qa_0001"),"embedded image selection exports pixels only")
+            try picture.pixels?.write(to:dir.appendingPathComponent("picture.png"))
+            try await core.performUndo()
+            try await Task.sleep(nanoseconds:500_000_000)
+            try require(try await elements().count == revised.count,"fixture picture removed by one undo")
             await core.documentSyncController.flushPendingDirtySnapshot(reason:"test",force:true,expectedFileID:fixture.absoluteString)
             try await Task.sleep(nanoseconds:1_500_000_000)
 

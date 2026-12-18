@@ -1,35 +1,59 @@
 #if os(macOS) && CODEX_DESKTOP
 import SwiftUI
+import AppKit
 
+/// The inspector can be closed while work is running. Everything that belongs
+/// to one document stays here, never in shared runtime preferences.
 @MainActor
 final class CodexChatSession: ObservableObject {
     struct Message: Identifiable {
         let id = UUID()
         let prompt: String
-        let attached: Bool
+        let model: String
+        let images: [CodexImage]
+        let reference: CodexCanvas.Selection?
+        let withSnapshot: Bool
+        var style: CodexStyle
+        var palette: CodexPalette
         var reply: CodexDiagram?
         var preview: CodexCanvas.Preview?
-        var applied = false
+        var inserted: String?
         var issue: String?
     }
+
     @Published var input = ""
-    @Published var attachSelection = false
+    @Published var images = [CodexImage]()
+    @Published var reference: CodexCanvas.Selection?
+    @Published var withSnapshot = false
+    @Published var waitingForSelection = false
+    @Published private(set) var capturing = false
+    @Published private(set) var importing = false
     @Published private(set) var messages = [Message]()
     @Published private(set) var progress: String?
     @Published private(set) var applying = false
     @Published private(set) var lastInsert: String?
     @Published var issue: String?
-    private var work: Task<Void, Never>?
+    private var work: Task<Void,Never>?
     private var requestID = UUID()
+    private var importTask: Task<Void,Never>?
+    private var captureTask: Task<Void,Never>?
+    private var documentToken = UUID()
+
     var busy: Bool { progress != nil }
+    var hasImages: Bool { !images.isEmpty || (reference?.pixels != nil && withSnapshot) }
+    var hasContent: Bool { !input.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !images.isEmpty || reference != nil }
 
     func clear() {
+        documentToken = UUID()
         stop()
+        importTask?.cancel()
+        importing = false
+        images = []
+        removeReference()
         messages.removeAll()
         input = ""
         issue = nil
         lastInsert = nil
-        attachSelection = false
     }
 
     func stop() {
@@ -43,64 +67,196 @@ final class CodexChatSession: ObservableObject {
         applying = false
     }
 
-    func send(runtime: CodexRuntime, canvas: CodexCanvas) {
-        let prompt = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !busy, !prompt.isEmpty else { return }
-        guard prompt.count <= 8000 else { issue = "请将消息缩短至 8,000 字以内。"; return }
-        let attached = attachSelection
-        let history = messages.compactMap { item in
-            item.reply.map { CodexRuntime.Turn(prompt:item.prompt,reply:$0) }
-        }
+    func removeReference() {
+        captureTask?.cancel()
+        captureTask = nil
+        waitingForSelection = false
+        capturing = false
+        reference = nil
+        withSnapshot = false
+    }
+
+    func capture(_ canvas: CodexCanvas) {
+        guard !capturing else { return }
         issue = nil
-        input = ""
-        attachSelection = false
-        messages.append(Message(prompt:prompt,attached:attached))
-        let index = messages.count-1
-        let token = UUID()
-        requestID = token
-        progress = attached ? "正在读取选区…" : "Codex 正在思考…"
-        work = Task {
-            defer { if requestID == token { progress = nil; work = nil } }
+        waitingForSelection = false
+        capturing = true
+        let token = documentToken
+        captureTask = Task {
+            defer { if token == documentToken && !Task.isCancelled { capturing = false; captureTask = nil } }
             do {
-                let context = attached ? try await canvas.selection() : nil
+                let selected = try await canvas.captureSelection()
                 try Task.checkCancellation()
-                progress = "Codex 正在思考…"
-                let response = try await runtime.generate(prompt:prompt,history:history,selection:context)
-                try Task.checkCancellation()
-                guard canvas.fileState.currentActiveFile?.id == canvas.fileID else { return }
-                if !response.nodes.isEmpty {
-                    progress = "正在绘制预览…"
-                    let preview = try await canvas.preview(response)
-                    try Task.checkCancellation()
-                    messages[index].preview = preview
-                }
-                messages[index].reply = response
+                guard token == documentToken else { return }
+                reference = selected
+                withSnapshot = selected.includesImage
             } catch {
-                if token == requestID {
-                    messages[index].issue = error.localizedDescription
+                if token == documentToken && !Task.isCancelled { issue = error.localizedDescription }
+            }
+        }
+    }
+
+    func locate(_ stamp: String, on canvas: CodexCanvas) {
+        let token = documentToken
+        Task {
+            do { try await canvas.reveal(stamp) }
+            catch { if token == documentToken { issue = error.localizedDescription } }
+        }
+    }
+
+    func add(_ images: [CodexImage.Source]) { load(images,providers:[]) }
+    func drop(_ providers: [NSItemProvider]) { load([],providers:providers) }
+
+    private func load(_ sources: [CodexImage.Source],providers: [NSItemProvider]) {
+        guard !importing else { issue = "请等当前图片载入后再添加。"; return }
+        guard sources.count + providers.count + images.count <= CodexImage.limit else {
+            issue = "每条消息最多附加 \(CodexImage.limit) 张图片。"
+            return
+        }
+        importing = true
+        issue = nil
+        let token = documentToken
+        importTask = Task {
+            defer { if token == documentToken { importing = false; importTask = nil } }
+            var queue = sources
+            for provider in providers {
+                do { queue.append(try await CodexImage.source(from:provider)) }
+                catch { if token == documentToken { issue = error.localizedDescription } }
+                guard token == documentToken else { return }
+            }
+            for source in queue {
+                do {
+                    let image = try await source.load()
+                    guard token == documentToken else { return }
+                    images.append(image)
+                } catch {
+                    if token == documentToken { issue = error.localizedDescription }
                 }
             }
         }
     }
 
+    func restore(_ message: Message) {
+        guard !importing && !capturing else { return }
+        input = message.prompt
+        images = message.images
+        reference = message.reference
+        withSnapshot = message.withSnapshot
+        waitingForSelection = false
+        issue = nil
+    }
+
+    func send(runtime: CodexRuntime, canvas: CodexCanvas, style: CodexStyle = .auto,
+              palette: CodexPalette = .studio, direction: String = "", model: CodexModel? = nil) {
+        guard !busy, !importing, !capturing, hasContent else { return }
+        if hasImages && model?.supportsImages == false {
+            issue = "当前模型仅支持文字，请切换到支持图片的模型或移除附件。"
+            return
+        }
+        var prompt = input.trimmingCharacters(in:.whitespacesAndNewlines)
+        if prompt.isEmpty {
+            prompt = images.isEmpty ? "请整理并美化引用的选区，保留原意和连接关系。" :
+                "请按参考图重绘为可编辑的图形，保留文字、层级和连接关系。"
+        }
+        guard prompt.count <= 8000 else { issue = "请将消息缩短至 8,000 字以内。"; return }
+        let item = Message(prompt:prompt,model:model?.displayName ?? (runtime.model.isEmpty ? "Codex" : runtime.model),
+                           images:images,reference:reference,withSnapshot:withSnapshot,style:style,palette:palette)
+        let history = messages.compactMap { item in
+            item.reply.map { CodexRuntime.Turn(prompt:item.prompt,reply:$0) }
+        }
+        issue = nil
+        input = ""
+        images = []
+        removeReference()
+        messages.append(item)
+        let index = messages.count-1
+        let token = UUID()
+        requestID = token
+        progress = hasVisuals(item) ? "Codex 正在读图…" : "Codex 正在思考…"
+        work = Task {
+            defer { if requestID == token { progress = nil; work = nil } }
+            do {
+                var pixels = item.images.map(\.png)
+                if let pinned = item.reference {
+                    guard pinned.fileID == canvas.fileID else { throw CodexIssue.problem("请重新引用当前画布的选区。") }
+                    try await canvas.ensureReadable()
+                    if item.withSnapshot, let png = pinned.pixels { pixels.append(png) }
+                }
+                try Task.checkCancellation()
+                let response = try await runtime.generate(prompt:prompt,history:history,selection:item.reference?.context,
+                                                          images:pixels,selectionHasImage:item.withSnapshot && item.reference?.pixels != nil,
+                                                          style:style,direction:direction)
+                try Task.checkCancellation()
+                guard canvas.fileState.currentActiveFile?.id == canvas.fileID, token == requestID else { return }
+                messages[index].reply = response
+                if !response.nodes.isEmpty {
+                    progress = "正在绘制预览…"
+                    let preview = try await canvas.preview(response,style:style,palette:palette)
+                    try Task.checkCancellation()
+                    guard token == requestID else { return }
+                    messages[index].preview = preview
+                    messages[index].style = style == .auto ? (response.layout ?? .flow) : style
+                }
+            } catch {
+                if token == requestID { messages[index].issue = error.localizedDescription }
+            }
+        }
+    }
+
+    private func hasVisuals(_ message: Message) -> Bool {
+        !message.images.isEmpty || (message.withSnapshot && message.reference?.pixels != nil)
+    }
+
+    /// A style audition is a local re-layout of a stored graph. A new preview
+    /// has new IDs and cannot mutate or delete the previously inserted version.
+    func restyle(_ message: Message, as style: CodexStyle, palette: CodexPalette? = nil, on canvas: CodexCanvas) {
+        guard !busy, let graph = message.reply, !graph.nodes.isEmpty,
+              let i = messages.firstIndex(where:{ $0.id == message.id }) else { return }
+        let token = UUID()
+        requestID = token
+        progress = "正在切换风格…"
+        issue = nil
+        work = Task {
+            defer { if requestID == token { progress = nil; work = nil } }
+            do {
+                let selected = palette ?? message.palette
+                let next = try await canvas.preview(graph,style:style,palette:selected)
+                guard requestID == token else { return }
+                messages[i].preview = next
+                messages[i].style = style
+                messages[i].palette = selected
+                messages[i].inserted = nil
+                messages[i].issue = nil
+            } catch {
+                if requestID == token { issue = error.localizedDescription }
+            }
+        }
+    }
+
     func apply(_ message: Message, canvas: CodexCanvas, replace: Bool) {
-        guard !busy, !message.applied, let preview = message.preview,
-              messages.contains(where: { $0.id == message.id && !$0.applied }),
-              !replace || lastInsert != nil else { return }
-        let prior = replace ? lastInsert : nil
+        guard !busy, let current = messages.first(where:{ $0.id == message.id }),
+              current.inserted == nil, let preview = current.preview else { return }
+        let prior = replace ? (current.reference?.stamp ?? lastInsert) : nil
+        if replace {
+            guard prior != nil, current.reference?.canReplace != false else {
+                issue = "选区包含锁定元素或与其他图形关联，请选择新增。"
+                return
+            }
+        }
         issue = nil
         applying = true
-        progress = replace ? "正在替换上一版…" : "正在插入画布…"
+        progress = replace ? (current.reference == nil ? "正在替换上一版…" : "正在替换引用的选区…") : "正在插入画布…"
         let token = UUID()
         requestID = token
         work = Task {
             defer { if requestID == token { applying = false; progress = nil; work = nil } }
             do {
+                if replace && current.reference != nil { try await canvas.ensureReadable() }
                 try Task.checkCancellation()
                 let stamp = try await canvas.apply(preview,replacing:prior)
-                guard requestID == token, let i = messages.firstIndex(where: { $0.id == message.id }) else { return }
+                guard requestID == token, let i = messages.firstIndex(where: { $0.id == current.id }) else { return }
                 lastInsert = stamp
-                messages[i].applied = true
+                messages[i].inserted = stamp
             } catch {
                 if requestID == token { issue = error.localizedDescription }
             }

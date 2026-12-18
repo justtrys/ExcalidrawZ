@@ -1,6 +1,21 @@
 #!/bin/bash
 set -eu
 case "$1" in --version) echo codex-mock; exit 0;; login) exit 0;; esac
+if [ "$1" = "app-server" ]; then
+    IFS= read -r first
+    [[ "$first" = *'"initialize"'* ]] || exit 9
+    echo '{"id":1,"result":{"userAgent":"mock"}}'
+    IFS= read -r ready
+    [[ "$ready" = *'"initialized"'* ]] || exit 10
+    IFS= read -r listing
+    [[ "$listing" = *'model'*'list'* && "$listing" = *'"includeHidden":false'* ]] || exit 11
+    echo '{"method":"notice","params":{}}'
+    echo '{"id":2,"result":{"data":[{"id":"vision-id","model":"vision","displayName":"示例视觉模型","isDefault":true,"inputModalities":["text","image"],"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}],"defaultReasoningEffort":"low"},{"id":"not-shown","hidden":true},{"id":"--invalid"}],"nextCursor":"page-2"}}'
+    IFS= read -r page
+    [[ "$page" = *'"cursor":"page-2"'* ]] || exit 12
+    echo '{"id":3,"result":{"data":[{"id":"vision-id2","model":"vision"},{"id":"text","displayName":"示例文本模型","inputModalities":["text"],"supportedReasoningEfforts":[{"reasoningEffort":"medium"}]},{"id":"voice","inputModalities":["audio"]}],"nextCursor":null}}'
+    exit
+fi
 while [ "$1" != "--output-last-message" ]; do shift; done
 if grep -q 'Current request: 给上一版' ; then
 cat >"$2" <<'JSON'

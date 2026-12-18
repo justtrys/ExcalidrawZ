@@ -29,7 +29,7 @@ struct CodexCanvas {
               fileState.aiChatSession == nil,
               let core = fileState.excalidrawWebCoordinator,
               core.documentSyncController.currentLoadedFileID == fileID,
-              !core.webView.isLoading else {
+              !core.documentSyncController.hasPendingFileLoad, !core.webView.isLoading else {
             throw CodexIssue.problem("画布尚未就绪或文件已切换，请在当前文件中重试。")
         }
         if case .collaborationFile = active {
@@ -38,51 +38,143 @@ struct CodexCanvas {
         return core
     }
 
-    func selection() async throws -> String {
+    struct Selection: Identifiable {
+        let id = UUID()
+        let fileID: String
+        let ids: [String]
+        let count: Int
+        let summary: String
+        let context: String
+        let stamp: String
+        let thumbnail: NSImage?
+        let pixels: Data?
+        let includesImage: Bool
+        let canReplace: Bool
+    }
+
+    func ensureReadable() async throws {
         let active = fileState.currentActiveFile
-        guard AIChatPreferences.shared.allowsFileAccess(for: active),
+        guard active?.id == fileID, AIChatPreferences.shared.allowsFileAccess(for: active),
               await LockedContentAIGuard.canAIRead(activeFile: active),
               AIChatPreferences.shared.allowsFileAccess(for: fileState.currentActiveFile) else {
             throw CodexIssue.problem("此文件受保护或已关闭 AI 访问，无法附加选区。")
         }
-        let core = try editor()
-        let content = try await core.webView.callAsyncJavaScript("""
-            const h = window.excalidrawZHelper;
-            if (h.currentFileId !== target) return null;
-            const ids = new Set(h.getSelectedElementIds());
-            const selected = h.getElements().filter(e => ids.has(e.id) || ids.has(e.containerId));
-            if (selected.length === 0) return null;
-            if (selected.length > 80) return "";
-            const index = new Map(selected.map((e,i) => [e.id,i]));
-            return JSON.stringify(selected.map(e => ({
-              id: index.get(e.id), type: e.type, text: e.text,
-              x: Math.round(e.x), y: Math.round(e.y), width: Math.round(e.width), height: Math.round(e.height),
-              container: index.get(e.containerId), from: index.get(e.startBinding?.elementId),
-              to: index.get(e.endBinding?.elementId), color: e.backgroundColor
-            })));
-            """, arguments: ["target":fileID], contentWorld: .page)
         _ = try editor()
-        guard let value = content as? String else {
-            throw CodexIssue.problem("请先在画布上选中需要参考的图形。")
-        }
-        guard !value.isEmpty, value.utf8.count <= 16_000 else {
-            throw CodexIssue.problem("选区过大，请减少所选图形或文字。")
-        }
-        return value
     }
 
-    func preview(_ draft: CodexDiagram) async throws -> Preview {
+    /// An explicit "引用选区" can be pressed before or after marquee selection.
+    /// Switching tools never reads the rest of the scene into native code.
+    func prepareSelection() async throws -> Bool {
+        try await ensureReadable()
+        let core = try editor()
+        let result = try await core.webView.callAsyncJavaScript("""
+            const h = window.excalidrawZHelper;
+            if (h.currentFileId !== target || !h._api) return null;
+            if (h.getSelectedElementIds().length) return true;
+            h._api.setActiveTool({type:"selection"});
+            return false;
+            """,arguments:["target":fileID],contentWorld:.page)
+        guard let selected = result as? Bool else { throw CodexIssue.problem("请等待画布载入完成。") }
+        return selected
+    }
+
+    func captureSelection() async throws -> Selection {
+        try await ensureReadable()
+        let core = try editor()
+        let raw = try await core.webView.callAsyncJavaScript(Self.signatureCode + """
+            const h = window.excalidrawZHelper;
+            if (h.currentFileId !== target) return null;
+            const all = h.getElements();
+            const ids = new Set(h.getSelectedElementIds());
+            const selected = all.filter(e => ids.has(e.id) || ids.has(e.containerId));
+            if (!selected.length) return null;
+            if (selected.length > 120) return {tooLarge:true};
+            const index = new Map(selected.map((e,i) => [e.id,i]));
+            const stamp = JSON.stringify(selected.map(e => [e.id,signature(e)]));
+            const context = JSON.stringify(selected.map(e => ({
+              id:index.get(e.id), type:e.type, text:e.text, stroke:e.strokeColor, fill:e.backgroundColor,
+              x:Math.round(e.x), y:Math.round(e.y), width:Math.round(e.width), height:Math.round(e.height),
+              container:index.get(e.containerId), from:index.get(e.startBinding?.elementId), to:index.get(e.endBinding?.elementId)
+            })));
+            if (context.length > 32000 || stamp.length > 1300000) return {tooLarge:true};
+            const groups = new Set(selected.flatMap(e => e.groupIds || []));
+            const attached = e => [e.containerId,e.frameId,e.startBinding?.elementId,e.endBinding?.elementId,
+                ...(e.boundElements || []).map(x => x.id)].filter(Boolean);
+            const canReplace = !selected.some(e => e.locked || e.type === "frame" || e.type === "embeddable") &&
+                !all.some(e => attached(e).some(id => index.has(id) !== index.has(e.id)) ||
+                   (!index.has(e.id) && (e.groupIds || []).some(g => groups.has(g))));
+            const hasImage = selected.some(e => e.type === "image");
+            const labels = selected.filter(e => e.text).map(e => e.text.trim()).filter(Boolean);
+            const count = selected.filter(e => !e.containerId).length || selected.length;
+            const files = {};
+            if (hasImage) {
+                const available = h._api.getFiles();
+                for (const e of selected) if (e.type === "image" && e.fileId && available[e.fileId])
+                    files[e.fileId] = available[e.fileId];
+            }
+            let png = "";
+            try {
+                const extent = (axis,size) => Math.max(...selected.map(e=>e[axis]+Math.abs(e[size] || 0))) -
+                    Math.min(...selected.map(e=>e[axis]));
+                const scale = Math.min(1.5,1900/Math.max(extent("x","width"),extent("y","height"),1));
+                const result = await h.exportElementsToBlob(selected,files,{
+                    viewBackgroundColor:"#ffffff",withBackground:true,exportEmbedScene:false,exportScale:scale
+                });
+                if (result.blobData.length < 18000000) png = result.blobData;
+            } catch (_) { /* textual selection can still be useful */ }
+            return {ids:[...ids],count,context,stamp,png,canReplace,hasImage,
+                summary:labels.slice(0,3).join(" · ").slice(0,64)};
+            """,arguments:["target":fileID],contentWorld:.page)
+        try Task.checkCancellation()
+        try await ensureReadable()
+        guard let data = raw as? [String:Any] else {
+            throw CodexIssue.problem("请先在画布上框选需要参考的图形。")
+        }
+        guard let context = data["context"] as? String, context.utf8.count <= 32_000,
+              let ids = data["ids"] as? [String], let stamp = data["stamp"] as? String,
+              let count = data["count"] as? Int else {
+            throw CodexIssue.problem("选区过大，请减少所选图形或文字。")
+        }
+        let encoded = data["png"] as? String ?? ""
+        let pixels = encoded.isEmpty ? nil : Data(base64Encoded:encoded)
+        let containsImage = data["hasImage"] as? Bool == true
+        if containsImage && pixels == nil {
+            throw CodexIssue.problem("无法预览这个图片选区。请缩小选区，或从输入框直接添加图片。")
+        }
+        return Selection(fileID:fileID,ids:ids,count:count,summary:data["summary"] as? String ?? "",
+                         context:context,stamp:stamp,thumbnail:pixels.flatMap(NSImage.init(data:)),
+                         pixels:pixels,includesImage:containsImage,canReplace:data["canReplace"] as? Bool == true)
+    }
+
+    func reveal(_ stamp:String) async throws {
+        let core = try editor()
+        let result = try await core.webView.callAsyncJavaScript("""
+            const h = window.excalidrawZHelper;
+            if (h.currentFileId !== target) return false;
+            const wanted = new Set(JSON.parse(stamp).map(e => e[0]));
+            const ids = h.getElements().filter(e => wanted.has(e.id)).map(e => e.id);
+            if (!ids.length) return false;
+            h.setSelectedElementIds(ids);
+            h.zoomToFitElements(ids,{animate:true,maxZoom:1.3,viewportZoomFactor:0.8});
+            return true;
+            """,arguments:["target":fileID,"stamp":stamp],contentWorld:.page)
+        guard result as? Bool == true else { throw CodexIssue.problem("这组图形已被撤销、删除或替换。") }
+    }
+
+    func preview(_ draft: CodexDiagram, style: CodexStyle = .auto, palette: CodexPalette = .studio) async throws -> Preview {
         let core = try editor()
         let data = try await core.webView.callAsyncJavaScript("""
             const h = window.excalidrawZHelper;
             if (h.currentFileId !== target) return null;
+            for (const shape of shapes) if (shape.groupIds)
+                shape.groupIds = shape.groupIds.map(id => prefix+id);
             const elements = h.createElements(shapes, {regenerateIds:true});
             if (!elements.length) return null;
             const exported = await h.exportElementsToBlob(elements, {}, {
               viewBackgroundColor:"#ffffff", withBackground:true, exportScale:scale
             });
             return { png:exported.blobData, elements:JSON.stringify(elements) };
-            """, arguments: ["target":fileID,"shapes":draft.skeletons(),
+            """, arguments: ["target":fileID,"shapes":draft.skeletons(style:style,palette:palette),"prefix":UUID().uuidString,
                             "scale":min(1.5, 6.0 / sqrt(Double(max(draft.nodes.count,1))))], contentWorld: .page)
         _ = try editor()
         guard let result = data as? [String:String], let encoded = result["png"],
@@ -100,7 +192,7 @@ struct CodexCanvas {
         let response = try await core.webView.callAsyncJavaScript(Self.transaction,
             arguments: ["target":fileID, "batch":preview.elements, "prior":previous ?? "[]"], contentWorld:.page)
         guard let stamp = response as? String, !stamp.isEmpty else {
-            throw CodexIssue.problem("上一版已被修改、撤销或关联到其他图形。为保留你的编辑，请选择新增。")
+            throw CodexIssue.problem("原图已更改、撤销或关联到其他图形。为保留你的编辑，请重新引用或选择新增。")
         }
         if core.documentSyncController.currentLoadedFileID == fileID {
             core.documentSyncController.scheduleProgrammaticMutationCommit(reason:"codexDiagram")
@@ -108,13 +200,7 @@ struct CodexCanvas {
         return stamp
     }
 
-    static let transaction = #"""
-    const h = window.excalidrawZHelper;
-    if (h.currentFileId !== target || !h._api) return null;
-    const created = JSON.parse(batch), stamps = new Map(JSON.parse(prior));
-    const all = h.getElementsIncludingDeleted();
-    const live = all.filter(e => !e.isDeleted);
-    const old = live.filter(e => stamps.has(e.id));
+    private static let signatureCode = #"""
     // Excalidraw assigns new version nonces on undo/redo. Compare the actual
     // geometry, content, appearance and bindings instead of the revision ID.
     const signature = e => {
@@ -123,6 +209,15 @@ struct CodexCanvas {
         if (e.type === "arrow") fields.moveMidPointsWithElement ??= false;
         return fields;
     };
+    """# + "\n"
+
+    static let transaction = signatureCode + #"""
+    const h = window.excalidrawZHelper;
+    if (h.currentFileId !== target || !h._api) return null;
+    const created = JSON.parse(batch), stamps = new Map(JSON.parse(prior));
+    const all = h.getElementsIncludingDeleted();
+    const live = all.filter(e => !e.isDeleted);
+    const old = live.filter(e => stamps.has(e.id));
     const equal = (a,b,epsilon = 0.00001) => {
         if (a === b) return true;
         if (typeof a === "number" && typeof b === "number") return Math.abs(a-b) <= epsilon;
@@ -151,6 +246,8 @@ struct CodexCanvas {
     const refs = e => [e.containerId, e.frameId, e.startBinding?.elementId, e.endBinding?.elementId,
         ...(e.boundElements || []).map(b => b.id)].filter(Boolean);
     if (live.some(e => refs(e).some(id => stamps.has(e.id) !== stamps.has(id)))) return null;
+    const previousGroups = new Set(old.flatMap(e => e.groupIds || []));
+    if (live.some(e => !stamps.has(e.id) && (e.groupIds || []).some(id => previousGroups.has(id)))) return null;
     const used = new Set(all.map(e => e.id));
     if (created.some(e => used.has(e.id))) return null;
     const left = items => items.reduce((v,e) => Math.min(v,e.x),Infinity);

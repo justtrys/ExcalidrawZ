@@ -6,7 +6,8 @@ unset CODEX_CANVAS_TEST
 /usr/bin/python3 CodexBuild/bundle.py
 app="ExcalidrawZ Codex.app"
 arch="$(lipo -archs ".build/dist/$app/Contents/MacOS/ExcalidrawZ")"
-image="ExcalidrawZ-Codex-2.5.1-$arch.dmg"
+version="$(plutil -extract CFBundleShortVersionString raw ".build/dist/$app/Contents/Info.plist")"
+image="ExcalidrawZ-Codex-$version-$arch.dmg"
 work="$(mktemp -d "$PWD/.build/dmg-XXXXXX")"
 mkdir "$work/stage" "$work/mount"
 mounted=no
@@ -18,6 +19,7 @@ trap cleanup EXIT
 ditto ".build/dist/$app" "$work/stage/$app"
 ln -s /Applications "$work/stage/Applications"
 cp CodexBuild/GettingStarted.txt "$work/stage/使用说明.txt"
+ditto CodexBuild/Examples "$work/stage/风格样例"
 hdiutil create -volname "ExcalidrawZ Codex" -srcfolder "$work/stage" \
     -format UDZO -fs HFS+ "$work/$image"
 hdiutil verify "$work/$image"
@@ -28,6 +30,8 @@ test "$(readlink "$work/mount/Applications")" = /Applications
 test "$(plutil -extract CFBundleIdentifier raw "$contents/Info.plist")" = io.github.justtrys.ExcalidrawZCodex
 test -f "$contents/Resources/excalidraw-latest/index.html"
 test -f "$work/mount/使用说明.txt"
+test "$(plutil -extract CFBundleShortVersionString raw "$contents/Info.plist")" = "$version"
+diff -r CodexBuild/Examples "$work/mount/风格样例"
 codesign --verify --deep --strict --verbose=2 "$work/mount/$app"
 cmp "$contents/MacOS/ExcalidrawZ" ".build/dist/$app/Contents/MacOS/ExcalidrawZ"
 hdiutil detach "$work/mount"

@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 mkdir -p .build
 swiftc -parse-as-library -DCODEX_DESKTOP -module-cache-path .build/clang \
-  ExcalidrawZ/SidebarTrailing/CodexChat/{CodexDiagram,CodexRuntime}.swift \
+  ExcalidrawZ/SidebarTrailing/CodexChat/{CodexDiagram,CodexRuntime,CodexStyle,CodexModels,CodexLayout,CodexRouter,CodexPalette,CodexExamples,CodexImage,CodexConnection}.swift \
   CodexBuild/Tests/RuntimeTests.swift -o .build/runtime-tests
 .build/runtime-tests
 if [[ "${1:-}" != "--canvas" ]]; then exit 0; fi
@@ -17,7 +17,7 @@ bash CodexBuild/compile.sh
 for pass in generate reopen; do
     if [[ "$pass" == reopen ]]; then touch .build/QA/reopen .build/QA/occlude; fi
     open --stdout "$PWD/.build/QA/$pass.stdout" --stderr "$PWD/.build/QA/$pass.stderr" \
-        -W -n -a "$PWD/.build/test-dist/ExcalidrawZ Codex QA.app" "$PWD/.build/QA/Codex Flow.excalidraw"
+        -g -W -n -a "$PWD/.build/test-dist/ExcalidrawZ Codex QA.app" "$PWD/.build/QA/Codex Flow.excalidraw" --args -AppleLanguages '(zh-Hans)'
     cat .build/QA/report.txt
     grep -q '^PASS done' .build/QA/report.txt
     mv .build/QA/report.txt ".build/QA/$pass.txt"
