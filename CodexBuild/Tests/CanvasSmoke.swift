@@ -146,6 +146,10 @@ enum CanvasSmoke {
             long.layout = .mind
             try await exportTest(long,"long-mind",.clay)
             try await exportTest(CodexStyle.flow.exampleDiagram,"monochrome",.monochrome)
+            try await exportTest(CodexStyle.paper.exampleDiagram,"print-paper",.monochrome)
+            if let sample = try? Data(contentsOf:dir.appendingPathComponent("saved-render.json")) {
+                try await exportTest(CodexDiagram.decode(sample),"saved-render")
+            }
             if FileManager.default.fileExists(atPath:dir.appendingPathComponent("gallery-only").path) {
                 note("PASS done")
                 exit(0)
@@ -153,15 +157,16 @@ enum CanvasSmoke {
             let mock = dir.appendingPathComponent("mock-codex")
             let liveCLI = FileManager.default.fileExists(atPath:dir.appendingPathComponent("live-cli").path)
             let connection = CodexConnection.shared
-            connection.useCodex = true
-            connection.changeExecutable(liveCLI ? "" : mock.path)
+            let worksCLI = FileManager.default.fileExists(atPath:dir.appendingPathComponent("live-works").path)
+            connection.backend = worksCLI ? .works : .codex
+            connection.changeExecutable((liveCLI || worksCLI) ? "" : mock.path)
             try await waitFor(ticks:620) { !connection.loading }
             if let error = connection.error { throw CodexIssue.problem(error) }
             connection.select("")
             connection.chooseEffort("")
             connection.style = .auto
             note("CLI: "+connection.version+" · \(connection.models.count) models")
-            guard let model = connection.models.first(where: { $0.supportsImages }) else {
+            guard let model = connection.models.first(where:{ $0.isDefault && $0.supportsImages }) ?? connection.models.first(where: { $0.supportsImages }) else {
                 throw CodexIssue.problem("missing vision model")
             }
             connection.select(model.model)
@@ -171,8 +176,8 @@ enum CanvasSmoke {
             await CodexGallery.shared.load(canvas)
             try render("welcome")
             try render("narrow",260,670)
-            try shot(CodexSettings(),"settings",530,535)
-            try shot(CodexGallerySheet(style:.architecture,canvas:canvas,use:{_,_,_ in}),"gallery",790,568)
+            try shot(CodexSettings(),"settings",576,534)
+            try shot(CodexGallerySheet(style:.platform,canvas:canvas,use:{_,_,_ in}),"gallery",906,692)
             let prefs = AIChatPreferences.shared
             prefs.setAllowsFileAccess(false,for:state.currentActiveFile)
             var refusedSelection = false
@@ -180,6 +185,42 @@ enum CanvasSmoke {
             prefs.setAllowsFileAccess(true,for:state.currentActiveFile)
             try require(refusedSelection,"AI read permission protects selection mode")
             try require(!(try await canvas.prepareSelection()),"selection mode activates before a marquee")
+
+            // A dense draft must survive marquee selection as a whole, with
+            // compact context and intact arrow bindings after replacement.
+            let dense = CodexStyle.platform.exampleDiagram
+            let densePreview = try await canvas.preview(dense,style:.platform)
+            let artwork = try JSONSerialization.jsonObject(with:Data(densePreview.elements.utf8)) as! [[String:Any]]
+            let boundArrows = Set(artwork.filter { $0["type"] as? String == "arrow" }.compactMap { $0["id"] as? String })
+            let texts = artwork.filter { boundArrows.contains($0["containerId"] as? String ?? "") }
+            let shifted = texts.filter { abs(($0["labelPosition"] as? Double ?? 0.5)-0.5) > 0.05 }
+            try require(shifted.count >= 2 && texts.count == dense.edges.filter { !$0.label.isEmpty }.count,
+                        "routed labels move away from crossings and stay bound")
+            let denseStamp = try await canvas.apply(densePreview,replacing:nil)
+            try await Task.sleep(nanoseconds:520_000_000)
+            let grid = try await canvas.captureSelection()
+            try require(grid.canReplace && grid.pixels != nil && grid.count > 120 &&
+                        grid.context.utf8.count < 32_000 && dense.nodes.allSatisfy { grid.context.contains($0.label) },
+                        "dense selection retains labels and screenshot without decorative strokes")
+            let alternate = try await canvas.preview(dense,style:.dataflow,palette:.lagoon)
+            let swapped = try await canvas.apply(alternate,replacing:grid.stamp)
+            try require(!swapped.isEmpty && swapped != denseStamp,"dense replacement retains editable native elements")
+            try await Task.sleep(nanoseconds:450_000_000)
+            try await core.performUndo()
+            try await Task.sleep(nanoseconds:500_000_000)
+            try require(try await elements().contains { $0["text"] as? String == dense.title },"undo dense replacement")
+            try await core.performUndo()
+            try await Task.sleep(nanoseconds:500_000_000)
+            try require(try await elements().isEmpty,"undo dense insert leaves empty fixture")
+            if worksCLI {
+                note("Testing Works dense prompt")
+                let graph = try await cli.generate(prompt:CodexStyle.platform.example,history:[],selection:nil,style:.platform)
+                try JSONEncoder().encode(graph).write(to:dir.appendingPathComponent("works-graph.json"))
+                try await exportTest(graph,"works-platform")
+                try require(graph.layout == .platform && graph.groups?.count == 3 && graph.nodes.count >= 12 &&
+                            Set(graph.nodes.map(\.column)).count == 4 && !graph.edges.isEmpty,
+                            "Works generates a three-panel architecture with \(graph.nodes.count) nodes and \(graph.edges.count) edges")
+            }
 
             // These four labels are NOT in the request. The live run must read
             // them from pixels rendered in our isolated fixture.
@@ -250,6 +291,11 @@ enum CanvasSmoke {
             }
             try require(try await elements().isEmpty,"preview leaves scene untouched")
             try require(labels.allSatisfy { word in initial.nodes.contains { $0.label.contains(word) } },"vision returned four reference labels")
+            let other = CodexRuntime(model:"other/vision",backend:.works)
+            let peers = [CodexRuntime(backend:.codex),other].filter { $0.conversationScope != cli.conversationScope }
+            try require(CodexChatSession.history(session.messages,for:cli).count == 1 &&
+                        peers.allSatisfy { CodexChatSession.history(session.messages,for:$0).isEmpty },
+                        "unrelated runtime or Works provider never receives the previous turn")
             try render("conversation")
             session.restyle(first,as:.timeline,on:canvas)
             try await waitFor { !session.busy }

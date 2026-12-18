@@ -49,7 +49,7 @@ struct CodexComposer: View {
     private var canSend: Bool {
         canvas != nil && !session.busy && !session.capturing && !session.importing &&
             !session.waitingForSelection && !preparing && session.hasContent && !incompatible &&
-            (session.reference == nil || allowed)
+            (session.reference == nil || allowed) && (connection.backend != .works || connection.selected != nil)
     }
 
     var body: some View {
@@ -129,7 +129,7 @@ struct CodexComposer: View {
                 return true
             }
             HStack(spacing:4) {
-                Text(footer).lineLimit(1).truncationMode(.tail)
+                Text(footer).lineLimit(1).truncationMode(.tail).help(footer)
                 Spacer(minLength:0)
                 Text("⌘↩ 发送").fixedSize()
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal,5)
@@ -156,8 +156,8 @@ struct CodexComposer: View {
         var parts = [String]()
         if !session.images.isEmpty { parts.append("\(session.images.count) 张图片") }
         if session.reference != nil { parts.append(session.withSnapshot ? "选区与截图" : "选区文字与布局") }
-        if parts.isEmpty { return "仅发送对话给 Codex" }
-        return "附加 " + parts.joined(separator:" · ")
+        if parts.isEmpty { return "仅发送对话给 " + connection.destination }
+        return connection.destination + " · " + parts.joined(separator:" · ")
     }
 
     private var attachments: some View {
@@ -193,7 +193,7 @@ struct CodexComposer: View {
                         }
                     }
                 }
-                Button("浏览示例与提示词…") { gallery(connection.style == .auto ? .flow : connection.style) }
+                Button("浏览示例与提示词…") { gallery(connection.style == .auto ? .paper : connection.style) }
             } label: {
                 HStack(spacing:4) {
                     Image(systemName:connection.style.symbol).foregroundStyle(connection.style.accent)
@@ -234,7 +234,7 @@ struct CodexComposer: View {
                 Spacer(minLength:0)
                 if ref.pixels != nil {
                     Toggle("附截图",isOn:$session.withSnapshot).toggleStyle(.checkbox).controlSize(.small)
-                        .help("除了文字和布局，也把上方预览图发送给 Codex")
+                        .help("除了文字和布局，也把上方预览图发送给 " + connection.destination)
                 }
             }.font(.caption)
         }.padding(8).background(accent.opacity(0.075),in:RoundedRectangle(cornerRadius:10))

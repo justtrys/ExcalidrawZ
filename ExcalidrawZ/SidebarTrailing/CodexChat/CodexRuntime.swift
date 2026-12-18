@@ -6,6 +6,7 @@ struct CodexRuntime: Equatable, Sendable {
     var executable = ""
     var model = ""
     var effort = ""
+    var backend: ChatRuntime = .codex
     static let candidates = [
         "/opt/homebrew/bin/codex", "/usr/local/bin/codex",
         "~/.local/bin/codex", "~/.npm-global/bin/codex",
@@ -14,6 +15,7 @@ struct CodexRuntime: Equatable, Sendable {
     ]
 
     func resolve() throws -> URL {
+        if backend == .works, let url = try worksBundle().executableURL { return url }
         let path = executable.trimmingCharacters(in: .whitespacesAndNewlines)
         for candidate in path.isEmpty ? Self.candidates : [path] {
             let expanded = (candidate as NSString).expandingTildeInPath
@@ -32,6 +34,7 @@ struct CodexRuntime: Equatable, Sendable {
     }
 
     func check() async throws -> String {
+        if backend == .works { return try await worksCatalog().version }
         let version = try await run(arguments: ["--version"], timeout: 10)
         guard version.lowercased().contains("codex") else {
             throw CodexIssue.problem("所选文件无法识别为 Codex CLI。")
@@ -81,7 +84,7 @@ struct CodexRuntime: Equatable, Sendable {
         the outcome, not the visual style. Avoid repeating the title. Leave either blank if
         requested or unnecessary. Keep the subject focused. Write concise labels, ideally <=9
         Chinese characters or <=20 Latin ones. Optional detail is ONE short meaningful line, or
-        empty. Never invent numbers. Use the minimum necessary nodes; maximum 48 nodes, 72 edges.
+        empty. Never invent numbers. Use appropriate density for the selected style. Limit: 48 nodes, 72 edges.
         Give every node a distinct short id, unique integer grid cell (column,row starting at 0,
         maximum 47), and color by semantic role. Use ellipse for endpoints, rectangle for actions,
         diamond for decisions, text for notes. Keep diamond text especially short. Keep related
@@ -97,6 +100,8 @@ struct CodexRuntime: Equatable, Sendable {
         only. Do not copy its labels, data or subject into an unrelated drawing.
         Current request: \(prompt)
         """
+        if backend == .works { return try await generateWithWorks(prompt:request,images:images) }
+        guard backend == .codex else { throw CodexIssue.problem("请在内置 AI 聊天中发送。") }
         let output = try await run(arguments: args, input: request, images: images, timeout: 240)
         return try CodexDiagram.decode(Data(output.utf8))
     }

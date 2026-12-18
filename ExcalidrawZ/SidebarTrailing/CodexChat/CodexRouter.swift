@@ -99,9 +99,38 @@ struct CodexRouter {
             }
         }
         let obstacles = boxes.filter { $0.key != a.key && $0.key != b.key }
+        if style.isTriptych && sy != 0 {
+            // Reserve the horizontal center ports for the primary reading
+            // direction. Cross-row links enter via the top or bottom instead.
+            let sign = sx == 0 ? 1 : sx
+            let distance = abs(a.depth-b.depth)
+            if distance == 1 && sx != 0 {
+                let y = (upper.y+lower.y)/2
+                for n in [70,0,108,-56] {
+                    let u = a.x+sx*n, v = b.x-sx*n
+                    choices.append([(u,upper.y),(u,y),(v,y),(v,lower.y)])
+                }
+            }
+            if distance > 1 {
+                for side in [sign,-sign] {
+                    let from = a.x + side*(a.w/4)
+                    let to = b.x + (sx == 0 ? side : -sx)*(b.w/4)
+                    let p = upper.y + sy*25, q = lower.y - sy*25
+                    let lane = a.x + side*(a.w/2+48)
+                    for delta in [0,16,-16] {
+                        choices.append([(from,upper.y),(from,p),(lane+delta,p),(lane+delta,q),(to,q),(to,lower.y)])
+                    }
+                }
+            }
+        }
         var best = [left,right], cost = Int.max
         for candidate in choices {
             var score = (candidate.count-2)*42
+            if style.isTriptych {
+                if sy != 0 && (candidate.first?.y != upper.y || candidate.last?.y != lower.y) { score += 6_000 }
+                if abs(a.depth-b.depth) > 1 && candidate.count != 6 { score += 3_000 }
+                if sy == 0 && candidate.count > 2 { score += 900 }
+            }
             for (p,q) in zip(candidate,candidate.dropFirst()) {
                 let xmin = min(p.x,q.x), xmax = max(p.x,q.x)
                 let ymin = min(p.y,q.y), ymax = max(p.y,q.y)
@@ -112,6 +141,9 @@ struct CodexRouter {
                 for (u,v) in busy {
                     let ox = min(xmax,max(u.x,v.x))-max(xmin,min(u.x,v.x))
                     let oy = min(ymax,max(u.y,v.y))-max(ymin,min(u.y,v.y))
+                    if style.isTriptych && ((ox > 0 && oy > -12) || (oy > 0 && ox > -12)) {
+                        score += 1_000
+                    }
                     if ox >= 0 && oy >= 0 {
                         score += (ox > 8 || oy > 8) ? 320 : 72
                     }

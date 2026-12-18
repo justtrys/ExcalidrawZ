@@ -33,6 +33,10 @@ final class CodexGallery: ObservableObject {
 extension CodexStyle {
     var accent: Color {
         switch self {
+        case .paper: Color(red:0.40,green:0.30,blue:0.78)
+        case .experiment: Color(red:0.19,green:0.38,blue:0.63)
+        case .platform: Color(red:0.14,green:0.26,blue:0.45)
+        case .dataflow: Color(red:0.03,green:0.47,blue:0.41)
         case .flow: Color(red:0.20,green:0.40,blue:0.84)
         case .architecture: Color(red:0.46,green:0.31,blue:0.80)
         case .mind: Color(red:0.07,green:0.55,blue:0.45)
@@ -49,6 +53,8 @@ struct CodexWelcome: View {
     @ObservedObject private var gallery = CodexGallery.shared
     let canvas: CodexCanvas?
     let open: (CodexStyle) -> Void
+    @State private var dense = true
+    private var styles: [CodexStyle] { dense ? CodexStyle.triptychs : CodexStyle.essentials }
 
     var body: some View {
         ScrollView {
@@ -59,13 +65,17 @@ struct CodexWelcome: View {
                         .foregroundStyle(.secondary).font(.callout).lineSpacing(2)
                         .fixedSize(horizontal:false,vertical:true)
                 }.padding(.top,10)
+                Picker("风格示例",selection:$dense) {
+                    Text("三段式架构").tag(true)
+                    Text("常用图形").tag(false)
+                }.labelsHidden().pickerStyle(.segmented)
                 HStack {
-                    Text("风格示例").font(.headline)
+                    Text(dense ? "高密度模板" : "常用模板").font(.headline)
                     Spacer()
-                    Button("浏览提示词") { open(.flow) }.buttonStyle(.link).font(.callout)
+                    Button("浏览提示词") { open(dense ? .paper : .flow) }.buttonStyle(.link).font(.callout)
                 }
                 LazyVGrid(columns:[GridItem(.flexible(),spacing:10),GridItem(.flexible())],spacing:10) {
-                    ForEach(CodexStyle.recipes) { style in
+                    ForEach(styles) { style in
                         Button { open(style) } label: {
                             VStack(alignment:.leading,spacing:8) {
                                 SwiftUI.Group {
@@ -74,7 +84,7 @@ struct CodexWelcome: View {
                                     } else {
                                         Image(systemName:style.symbol).font(.title).foregroundStyle(style.accent)
                                     }
-                                }.frame(maxWidth:.infinity).frame(height:58)
+                                }.frame(maxWidth:.infinity).frame(height:dense ? 75 : 58)
                                     .background(.white,in:RoundedRectangle(cornerRadius:8))
                                 HStack(spacing:5) {
                                     Image(systemName:style.symbol).foregroundStyle(style.accent)
@@ -94,7 +104,9 @@ struct CodexWelcome: View {
                         .buttonStyle(.link).font(.callout).help(error)
                 }
             }.padding(15)
-        }.task(id:(canvas?.fileID ?? "")+connection.palette.rawValue) { await gallery.load(canvas,palette:connection.palette) }
+        }.task(id:[canvas?.fileID ?? "",connection.palette.rawValue,String(dense)]) {
+            await gallery.load(canvas,palette:connection.palette,styles:styles)
+        }
     }
 }
 
@@ -106,9 +118,17 @@ struct CodexGallerySheet: View {
     let canvas: CodexCanvas?
     let use: (CodexStyle,CodexPalette,String?) -> Void
     @State private var prompts = [CodexStyle:String]()
+    @State private var subject = ""
+    @State private var enlarged = false
+    private var styles: [CodexStyle] { style.isTriptych ? CodexStyle.triptychs : CodexStyle.essentials }
+    private var currentPrompt: String { prompts[style] ?? style.example }
+    private var preview: CodexCanvas.Preview? { gallery.previews[palette]?[style] }
+    private var category: Binding<Bool> {
+        Binding(get:{ style.isTriptych },set:{ style = $0 ? .paper : .flow })
+    }
 
     var body: some View {
-        VStack(alignment:.leading,spacing:14) {
+        VStack(alignment:.leading,spacing:12) {
             HStack {
                 Label("风格与提示词",systemImage:"square.grid.2x2").font(.title2.bold())
                 Spacer()
@@ -133,7 +153,11 @@ struct CodexGallerySheet: View {
                     .buttonStyle(.plain).foregroundStyle(.secondary).keyboardShortcut(.cancelAction).help("关闭")
             }
             HStack(spacing:6) {
-                ForEach(CodexStyle.recipes) { item in
+                Picker("模板分类",selection:category) {
+                    Text("三段式").tag(true)
+                    Text("常用").tag(false)
+                }.labelsHidden().pickerStyle(.segmented).frame(width:145).padding(.trailing,6)
+                ForEach(styles) { item in
                     Button { style = item } label: {
                         HStack(spacing:5) { Image(systemName:item.symbol); Text(item.title) }
                             .font(.callout.weight(.medium)).frame(maxWidth:.infinity).padding(.vertical,8)
@@ -144,35 +168,69 @@ struct CodexGallerySheet: View {
                 }
             }
             SwiftUI.Group {
-                if let preview = gallery.previews[palette]?[style] {
-                    Image(nsImage:preview.image).resizable().scaledToFit().padding(18)
+                if let preview {
+                    Button { enlarged = true } label: {
+                        Image(nsImage:preview.image).resizable().scaledToFit().padding(13)
+                    }.buttonStyle(.plain).help("放大查看可编辑样例")
                 } else if let error = gallery.error {
                     VStack {
                         Text(error).foregroundStyle(Color.black)
                         Button("重试") { Task { await gallery.load(canvas,palette:palette,styles:[style]) } }
                     }
                 } else { ProgressView() }
-            }.frame(maxWidth:.infinity).frame(height:259)
+            }.frame(maxWidth:.infinity).frame(height:style.isTriptych ? 323 : 294)
                 .background(.white,in:RoundedRectangle(cornerRadius:14))
+                .overlay(alignment:.bottomTrailing) {
+                    Button { enlarged = true } label: {
+                        Image(systemName:"plus.magnifyingglass").font(.title3).padding(9)
+                    }.buttonStyle(.plain).foregroundStyle(.gray).disabled(preview == nil).help("放大样例")
+                }
             HStack(spacing:6) {
-                Text("示例提示词").font(.headline)
+                Text("提示词").font(.headline)
                 Text("· " + style.summary).font(.callout).foregroundStyle(.secondary)
                 Spacer()
+                if style.isTriptych {
+                    Menu("切换场景") {
+                        ForEach(style.briefs) { brief in
+                            Button { prompts[style] = brief.content } label: {
+                                if currentPrompt == brief.content { Label(brief.title,systemImage:"checkmark") }
+                                else { Text(brief.title) }
+                            }
+                        }
+                    }.menuStyle(.borderlessButton).fixedSize().help("选择另一个提示词，预览仍为原始样例")
+                }
                 Button("恢复示例") { prompts[style] = nil }.buttonStyle(.link).disabled(prompts[style] == nil)
             }
-            TextField("编辑提示词",text:Binding(get:{ prompts[style] ?? style.example },set:{ prompts[style] = $0 }),
+            if style.isTriptych {
+                HStack(spacing:8) {
+                    TextField("输入你的主题，例如，多模态商品搜索",text:$subject).textFieldStyle(.roundedBorder)
+                        .onSubmit { if !subject.isEmpty { prompts[style] = style.prompt(for:subject) } }
+                    Button("套用主题") { prompts[style] = style.prompt(for:subject) }
+                        .disabled(subject.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    Button("改用选区或参考图") { prompts[style] = style.prompt(for:"") }
+                        .help("改写为参考素材提示词。返回聊天后，引用选区或附图再发送。")
+                }
+            }
+            TextField("编辑提示词",text:Binding(get:{ currentPrompt },set:{ prompts[style] = $0 }),
                       axis:.vertical)
-                .textFieldStyle(.plain).font(.body).lineLimit(3...4).padding(10)
+                .textFieldStyle(.plain).font(.body).lineLimit(4...5).padding(10)
                 .background(.background,in:RoundedRectangle(cornerRadius:9))
             HStack {
                 Button("另存为 .excalidraw…") { gallery.previews[palette]?[style]?.save(name:style.title) }
                     .disabled(gallery.previews[palette]?[style] == nil)
+                Button("复制提示词") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(currentPrompt,forType:.string)
+                }
                 Spacer()
                 Button("只用风格") { use(style,palette,nil); dismiss() }
-                Button("填入提示词") { use(style,palette,prompts[style] ?? style.example); dismiss() }
+                Button("填入提示词") { use(style,palette,currentPrompt); dismiss() }
                     .keyboardShortcut(.defaultAction)
             }
-        }.padding(22).frame(width:784)
+        }.padding(20).frame(width:874)
+            .sheet(isPresented:$enlarged) {
+                if let preview { CodexPreviewSheet(image:preview.image,save:{ preview.save(name:style.title) }) }
+            }
             .task(id:[canvas?.fileID ?? "",style.rawValue,palette.rawValue]) { await gallery.load(canvas,palette:palette,styles:[style]) }
     }
 }

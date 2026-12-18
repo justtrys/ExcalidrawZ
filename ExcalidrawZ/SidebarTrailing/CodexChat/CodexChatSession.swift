@@ -10,6 +10,7 @@ final class CodexChatSession: ObservableObject {
         let id = UUID()
         let prompt: String
         let model: String
+        let route: String
         let images: [CodexImage]
         let reference: CodexCanvas.Selection?
         let withSnapshot: Bool
@@ -146,9 +147,20 @@ final class CodexChatSession: ObservableObject {
         issue = nil
     }
 
+    static func history(_ messages: [Message], for runtime: CodexRuntime) -> [CodexRuntime.Turn] {
+        let route = runtime.conversationScope
+        return messages.filter { $0.route == route }.compactMap { item in
+            item.reply.map { CodexRuntime.Turn(prompt:item.prompt,reply:$0) }
+        }
+    }
+
     func send(runtime: CodexRuntime, canvas: CodexCanvas, style: CodexStyle = .auto,
               palette: CodexPalette = .studio, direction: String = "", model: CodexModel? = nil) {
         guard !busy, !importing, !capturing, hasContent else { return }
+        if runtime.backend == .works, model == nil || model?.model != runtime.model {
+            issue = "请先在滴普 Works 列表中选择可用模型。"
+            return
+        }
         if hasImages && model?.supportsImages == false {
             issue = "当前模型仅支持文字，请切换到支持图片的模型或移除附件。"
             return
@@ -159,11 +171,12 @@ final class CodexChatSession: ObservableObject {
                 "请按参考图重绘为可编辑的图形，保留文字、层级和连接关系。"
         }
         guard prompt.count <= 8000 else { issue = "请将消息缩短至 8,000 字以内。"; return }
-        let item = Message(prompt:prompt,model:model?.displayName ?? (runtime.model.isEmpty ? "Codex" : runtime.model),
+        let route = runtime.conversationScope
+        let name = model?.displayName ?? (runtime.model.isEmpty ? runtime.backend.title : runtime.model)
+        let attribution = [model?.providerName,name].compactMap { $0 }.joined(separator:" · ")
+        let item = Message(prompt:prompt,model:attribution,route:route,
                            images:images,reference:reference,withSnapshot:withSnapshot,style:style,palette:palette)
-        let history = messages.compactMap { item in
-            item.reply.map { CodexRuntime.Turn(prompt:item.prompt,reply:$0) }
-        }
+        let history = Self.history(messages,for:runtime)
         issue = nil
         input = ""
         images = []
@@ -172,7 +185,7 @@ final class CodexChatSession: ObservableObject {
         let index = messages.count-1
         let token = UUID()
         requestID = token
-        progress = hasVisuals(item) ? "Codex 正在读图…" : "Codex 正在思考…"
+        progress = runtime.backend.title + (hasVisuals(item) ? " 正在读图…" : " 正在思考…")
         work = Task {
             defer { if requestID == token { progress = nil; work = nil } }
             do {

@@ -2,15 +2,20 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mkdir -p .build
+if command -v node >/dev/null 2>&1; then node --test CodexBuild/Tests/WorksBridge.test.cjs; fi
 swiftc -parse-as-library -DCODEX_DESKTOP -module-cache-path .build/clang \
-  ExcalidrawZ/SidebarTrailing/CodexChat/{CodexDiagram,CodexRuntime,CodexStyle,CodexModels,CodexLayout,CodexRouter,CodexPalette,CodexExamples,CodexImage,CodexConnection}.swift \
+  ExcalidrawZ/SidebarTrailing/CodexChat/{CodexDiagram,CodexRuntime,WorksRuntime,CodexStyle,CodexModels,CodexLayout,CodexTriptych,CodexGlyph,CodexRouter,CodexPalette,CodexExamples,CodexImage,CodexConnection}.swift \
   CodexBuild/Tests/RuntimeTests.swift -o .build/runtime-tests
 .build/runtime-tests
 if [[ "${1:-}" != "--canvas" ]]; then exit 0; fi
 if [[ -e .build/QA ]]; then mv .build/QA "$(mktemp -d .build/previous-XXXXXX)/QA"; fi
 mkdir -p .build/QA
 cp ExcalidrawZ/Resources/template.excalidraw '.build/QA/Codex Flow.excalidraw'
-if [[ "${2:-}" == "--live" ]]; then touch .build/QA/live-cli; else cp CodexBuild/Tests/mock-codex .build/QA/; fi
+case "${2:-}" in
+    --live) touch .build/QA/live-cli ;;
+    --works) touch .build/QA/live-works ;;
+    *) cp CodexBuild/Tests/mock-codex .build/QA/ ;;
+esac
 export CODEX_CANVAS_TEST=1
 bash CodexBuild/compile.sh
 /usr/bin/python3 CodexBuild/bundle.py

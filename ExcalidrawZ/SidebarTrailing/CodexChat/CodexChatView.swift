@@ -35,7 +35,7 @@ struct CodexChatView: View {
         VStack(spacing:0) {
             header
             Divider()
-            if connection.useCodex {
+            if connection.backend != .builtin {
                 chat
                     .toolbar { InspectorHeaderToolbar(title:"AI 聊天",isInspectorPresented:layout.isInspectorPresented) }
                     .task { connection.refresh() }
@@ -92,8 +92,8 @@ struct CodexChatView: View {
 
     private var header: some View {
         HStack(spacing:15) {
-            if connection.useCodex {
-                Button { recipe = connection.style == .auto ? .flow : connection.style } label: {
+            if connection.backend != .builtin {
+                Button { recipe = connection.style == .auto ? .paper : connection.style } label: {
                     Label("风格库",systemImage:"square.grid.2x2").font(.callout.weight(.medium))
                 }.help("查看风格和示例提示词")
                 Spacer()
@@ -117,6 +117,11 @@ struct CodexChatView: View {
                     Spacer()
                     Button("重试") { connection.refresh(force:true) }.buttonStyle(.link)
                 }.font(.callout).foregroundStyle(.orange).padding(.horizontal,14).padding(.bottom,6)
+            }
+            if let last = session.messages.last, !session.busy, connection.selected != nil,
+               last.route != connection.runtime.conversationScope {
+                Label("已切换服务，仅带上当前提供方的对话。",systemImage:"arrow.triangle.2.circlepath")
+                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal,12)
             }
             if let issue = session.issue ?? connection.notice {
                 HStack(alignment:.top) {
@@ -249,7 +254,7 @@ struct CodexChatView: View {
     }
 }
 
-private struct CodexPreviewSheet: View {
+struct CodexPreviewSheet: View {
     let image: NSImage
     let save: (() -> Void)?
     @Environment(\.dismiss) private var dismiss

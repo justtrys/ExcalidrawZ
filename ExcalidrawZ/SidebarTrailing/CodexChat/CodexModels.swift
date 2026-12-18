@@ -8,6 +8,7 @@ struct CodexModel: Identifiable, Equatable, Sendable, Decodable {
     let id: String
     let model: String
     let displayName: String
+    let providerName: String?
     let isDefault: Bool
     let hidden: Bool
     let inputs: [String]
@@ -17,7 +18,7 @@ struct CodexModel: Identifiable, Equatable, Sendable, Decodable {
 
     private struct Effort: Decodable { let reasoningEffort: String }
     private enum CodingKeys: String, CodingKey {
-        case id, model, displayName, isDefault, hidden, inputModalities
+        case id, model, displayName, providerName, isDefault, hidden, inputModalities
         case supportedReasoningEfforts, defaultReasoningEffort
     }
 
@@ -26,6 +27,7 @@ struct CodexModel: Identifiable, Equatable, Sendable, Decodable {
         id = try c.decode(String.self, forKey: .id)
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? id
         displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? model
+        providerName = try c.decodeIfPresent(String.self,forKey:.providerName)
         hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
         isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
         inputs = try c.decodeIfPresent([String].self, forKey: .inputModalities) ?? ["text","image"]
@@ -58,6 +60,7 @@ extension CodexRuntime {
     /// A short-lived local app server is used for discovery only. No HTTP
     /// listener, thread, turn, account token request or shell command is needed.
     func catalog() async throws -> Catalog {
+        if backend == .works { return try await worksCatalog() }
         let activity = ProcessInfo.processInfo.beginActivity(options:.userInitiatedAllowingIdleSystemSleep,
                                                            reason:"ExcalidrawZ Codex model list")
         defer { ProcessInfo.processInfo.endActivity(activity) }
@@ -122,7 +125,7 @@ extension CodexRuntime {
             }
             throw CodexIssue.problem("模型列表加载超时。可以重试，或先使用运行时默认模型。")
         }
-        try send("initialize",1,["clientInfo":["name":"excalidrawz_codex","title":"ExcalidrawZ Codex","version":"2.6.0"]])
+        try send("initialize",1,["clientInfo":["name":"excalidrawz_codex","title":"ExcalidrawZ Codex","version":"2.7.0"]])
         _ = try await result(1)
         try send("initialized",nil,[:])
         var params: [String:Any] = ["limit":100,"includeHidden":false]

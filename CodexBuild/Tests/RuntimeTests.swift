@@ -68,8 +68,28 @@ enum RuntimeTests {
         config.select("--unexpected")
         config.chooseEffort("xhigh")
         precondition(config.selected == text && config.effort.isEmpty)
-        config.useCodex = false
-        precondition(config.models.isEmpty && !CodexConnection(defaults:defaults).useCodex)
+        config.direction = "Codex instructions"
+        config.backend = .builtin
+        precondition(config.models.isEmpty && CodexConnection(defaults:defaults).backend == .builtin)
+        defaults.set("/nonexistent/mock.app",forKey:"CodexChat.works.executable")
+        defaults.set("sample/vision",forKey:"CodexChat.works.model")
+        config.backend = .works
+        config.direction = "Works instructions"
+        let recovered = CodexConnection(defaults:defaults)
+        precondition(recovered.backend == .works && recovered.direction == "Works instructions")
+        precondition(recovered.runtime.conversationScope == "works/sample")
+        precondition(recovered.runtime.conversationScope != cli.conversationScope)
+        precondition(recovered.runtime.conversationScope != CodexRuntime(model:"another/vision",backend:.works).conversationScope)
+        config.backend = .codex
+        precondition(config.model == text.model && config.executable == cli.executable && config.direction == "Codex instructions")
+        while config.loading { try await Task.sleep(nanoseconds:30_000_000) }
+        precondition(config.selected == text && config.error == nil)
+        defaults.removeObject(forKey:"CodexChat.runtime")
+        defaults.set(false,forKey:"CodexChat.selected")
+        precondition(CodexConnection(defaults:defaults).backend == .builtin)
+        defaults.set(true,forKey:"CodexChat.selected")
+        precondition(CodexConnection(defaults:defaults).backend == .codex)
+        print("PASS legacy settings, per-runtime preferences, provider isolation and catalog invalidation")
         print("PASS paged discovery, hidden/duplicate models, effective model, modalities, efforts and fallback")
 
         let pixels = CGContext(data:nil,width:3000,height:150,bitsPerComponent:8,bytesPerRow:0,
@@ -127,6 +147,54 @@ enum RuntimeTests {
             let roundtrip = try CodexDiagram.decode(JSONEncoder().encode(draft))
             let skeletons = roundtrip.skeletons()
             precondition(JSONSerialization.isValidJSONObject(skeletons))
+            if style.isTriptych {
+                precondition(style.briefs.count == 3 && style.briefs.first?.content == style.example)
+                precondition(Set(style.briefs.map(\.title)).count == 3)
+                precondition(draft.groups?.count == 3 && (16...20).contains(draft.nodes.count))
+                precondition(Set(draft.nodes.map(\.column)) == Set(0...3))
+                precondition(style.prompt(for:"测试主题").contains("测试主题"))
+                precondition(!style.prompt(for:"").contains(style.example))
+                precondition(style.instructions.contains("FOUR grid columns"))
+                let blocks = skeletons.filter { $0["id"] != nil }
+                let glyphs = skeletons.filter { $0["type"] as? String == "line" }
+                precondition(!glyphs.isEmpty && glyphs.allSatisfy { $0["groupIds"] != nil })
+                for (i,b) in blocks.enumerated() {
+                    let x = b["x"] as! Int, y = b["y"] as! Int
+                    let w = b["width"] as! Int, h = b["height"] as! Int
+                    let area = CGRect(x:x,y:y,width:w,height:h)
+                    for other in blocks.dropFirst(i+1) {
+                        let r = CGRect(x:other["x"] as! Int,y:other["y"] as! Int,
+                                       width:other["width"] as! Int,height:other["height"] as! Int)
+                        precondition(!area.intersects(r))
+                    }
+                    let labels = skeletons.filter {
+                        ($0["groupIds"] as? [String]) == (b["groupIds"] as? [String]) && $0["type"] as? String == "text"
+                    }
+                    precondition(labels.count >= 2)
+                    for text in labels {
+                        let top = text["y"] as! Int, size = text["fontSize"] as! Int
+                        let lines = (text["text"] as! String).split(separator:"\n").count
+                        precondition(top >= y && top+lines*(size+4) <= y+h)
+                    }
+                }
+                let mono = roundtrip.skeletons(palette:.monochrome)
+                for item in mono {
+                    for key in ["strokeColor","backgroundColor"] {
+                        guard let s = item[key] as? String,s.hasPrefix("#") else { continue }
+                        let rgb = Int(s.dropFirst(),radix:16)!
+                        precondition(rgb >> 16 == rgb & 255 && rgb >> 8 & 255 == rgb & 255)
+                    }
+                }
+                // Stress local conversion of unstructured/sparse graphs.
+                for count in [1,2,3,5,6,7,9,12,17,23,48] {
+                    let nodes = (0..<count).map { i in
+                        CodexDiagram.Node(id:"r\(i)",label:"独立模块 \(i)",shape:.rectangle,
+                                          color:.blue,column:0,row:0,detail:"Sync · 履约与结算")
+                    }
+                    let output = CodexDiagram(message:"",nodes:nodes,edges:[]).skeletons(style:style)
+                    precondition(output.filter { $0["id"] != nil }.count == count)
+                }
+            }
             let arrows = skeletons.filter { $0["type"] as? String == "arrow" }
             precondition(arrows.count == draft.edges.count)
             let ids = Set(skeletons.compactMap { $0["id"] as? String })
@@ -139,7 +207,8 @@ enum RuntimeTests {
                 precondition(Set(alternate.compactMap { $0["id"] as? String }) == ids)
             }
         }
-        print("PASS all six recipes, labels, references and 36 local layout combinations")
+        let count = CodexStyle.recipes.count
+        print("PASS \(count) recipes, dense labels and bounds, monochrome, references and \(count*count) local layout combinations")
 
         let a = CodexDiagram.Node(id:"1",label:"支付",shape:.diamond,color:.orange,column:0,row:0)
         let b = CodexDiagram.Node(id:"2",label:"发货",shape:.rectangle,color:.green,column:0,row:0)

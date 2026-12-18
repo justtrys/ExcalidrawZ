@@ -33,7 +33,7 @@ struct CodexCanvas {
             throw CodexIssue.problem("画布尚未就绪或文件已切换，请在当前文件中重试。")
         }
         if case .collaborationFile = active {
-            throw CodexIssue.problem("请在本地文件中使用 Codex 绘图。")
+            throw CodexIssue.problem("请在本地文件中使用 AI 绘图。")
         }
         return core
     }
@@ -88,14 +88,34 @@ struct CodexCanvas {
             const ids = new Set(h.getSelectedElementIds());
             const selected = all.filter(e => ids.has(e.id) || ids.has(e.containerId));
             if (!selected.length) return null;
-            if (selected.length > 120) return {tooLarge:true};
+            if (selected.length > 900) return {tooLarge:true};
             const index = new Map(selected.map((e,i) => [e.id,i]));
             const stamp = JSON.stringify(selected.map(e => [e.id,signature(e)]));
-            const context = JSON.stringify(selected.map(e => ({
-              id:index.get(e.id), type:e.type, text:e.text, stroke:e.strokeColor, fill:e.backgroundColor,
-              x:Math.round(e.x), y:Math.round(e.y), width:Math.round(e.width), height:Math.round(e.height),
-              container:index.get(e.containerId), from:index.get(e.startBinding?.elementId), to:index.get(e.endBinding?.elementId)
-            })));
+            // Dense diagrams can contain hundreds of primitives. Keep the full
+            // selection for comparison and rendering, but collapse the local
+            // icon strokes into their owning cards in the model's context.
+            const generatedGroup = e => (e.groupIds || []).find(g =>
+                /^[0-9a-f-]{36}(cardn[0-9]+|panel[012]|heading)$/i.test(g));
+            const owners = new Map();
+            for (const e of selected) {
+                const group = generatedGroup(e);
+                if (!group || e.type !== "rectangle") continue;
+                const old = owners.get(group);
+                if (!old || old.width*old.height < e.width*e.height) owners.set(group,e);
+            }
+            const records = [];
+            for (const e of selected) {
+                const group = generatedGroup(e), owner = owners.get(group);
+                if (owner && owner !== e && !e.text && !e.boundElements?.length &&
+                    ["rectangle","line","ellipse"].includes(e.type)) continue;
+                records.push({
+                    id:index.get(e.id), type:e.type, text:e.text, stroke:e.strokeColor, fill:e.backgroundColor,
+                    x:Math.round(e.x), y:Math.round(e.y), width:Math.round(e.width), height:Math.round(e.height),
+                    container:index.get(e.containerId || (owner !== e ? owner?.id : undefined)),
+                    from:index.get(e.startBinding?.elementId), to:index.get(e.endBinding?.elementId)
+                });
+            }
+            const context = JSON.stringify(records);
             if (context.length > 32000 || stamp.length > 1300000) return {tooLarge:true};
             const groups = new Set(selected.flatMap(e => e.groupIds || []));
             const attached = e => [e.containerId,e.frameId,e.startBinding?.elementId,e.endBinding?.elementId,
@@ -170,11 +190,58 @@ struct CodexCanvas {
                 shape.groupIds = shape.groupIds.map(id => prefix+id);
             const elements = h.createElements(shapes, {regenerateIds:true});
             if (!elements.length) return null;
+            if (dense) {
+                // The editor uses normalized path length for bound text. The
+                // midpoint of a long return path may be a crossing with an
+                // unrelated main path. Choose a clear segment after binding.
+                const byId = new Map(elements.map(e => [e.id,e]));
+                const lines = [], occupied = [];
+                for (const a of elements.filter(e => e.type === "arrow")) {
+                    for (let i=1, start=0; i<a.points.length; i++) {
+                        const [x,y] = a.points[i-1], [u,v] = a.points[i];
+                        const dx=u-x, dy=v-y, length=Math.hypot(dx,dy);
+                        lines.push({id:a.id,x:a.x+x,y:a.y+y,dx,dy,length,start});
+                        start+=length;
+                    }
+                }
+                const intersects = (r,s) =>
+                    r.x < s.x+s.w && r.x+r.w > s.x && r.y < s.y+s.h && r.y+r.h > s.y;
+                for (const text of elements.filter(e => e.type === "text" && byId.get(e.containerId)?.type === "arrow")) {
+                    const own = lines.filter(p => p.id === text.containerId);
+                    const total = own.reduce((l,p) => l+p.length,0);
+                    if (!total || own.length < 2) continue;
+                    let best;
+                    for (const p of own) {
+                        const horizontal = Math.abs(p.dx)>Math.abs(p.dy);
+                        const size = horizontal ? text.width : text.height;
+                        if (p.length < size+16) continue;
+                        for (const t of [0.5,0.35,0.65,0.2,0.8]) {
+                            if (p.length*Math.min(t,1-t) < size/2+8) continue;
+                            const cx=p.x+p.dx*t, cy=p.y+p.dy*t;
+                            const r={x:cx-text.width/2-6,y:cy-text.height/2-5,w:text.width+12,h:text.height+10};
+                            const hits = lines.filter(q => q.id !== text.containerId && intersects(r,{
+                                x:q.x+Math.min(0,q.dx)-2, y:q.y+Math.min(0,q.dy)-2,
+                                w:Math.abs(q.dx)+4,h:Math.abs(q.dy)+4
+                            })).length;
+                            const k = (p.start+p.length*t)/total;
+                            const cost = 100*hits + (occupied.some(o => intersects(o,r)) ? 1000 : 0) +
+                                         (horizontal ? 0 : 2) + Math.abs(0.5-t) + Math.abs(0.5-k);
+                            if (!best || cost < best.cost) best={r,cx,cy,k,cost};
+                        }
+                    }
+                    if (!best) continue;
+                    text.labelPosition=best.k;
+                    text.x=best.cx-text.width/2;
+                    text.y=best.cy-text.height/2;
+                    occupied.push(best.r);
+                }
+            }
             const exported = await h.exportElementsToBlob(elements, {}, {
               viewBackgroundColor:"#ffffff", withBackground:true, exportScale:scale
             });
             return { png:exported.blobData, elements:JSON.stringify(elements) };
             """, arguments: ["target":fileID,"shapes":draft.skeletons(style:style,palette:palette),"prefix":UUID().uuidString,
+                            "dense":(style == .auto ? draft.layout ?? .flow : style).isTriptych,
                             "scale":min(1.5, 6.0 / sqrt(Double(max(draft.nodes.count,1))))], contentWorld: .page)
         _ = try editor()
         guard let result = data as? [String:String], let encoded = result["png"],

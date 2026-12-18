@@ -11,10 +11,17 @@ final class CodexConnection: ObservableObject {
     private var lastAttempt = Date.distantPast
     private var generation = UUID()
 
-    @Published var useCodex: Bool {
+    @Published var backend: ChatRuntime {
         didSet {
-            defaults.set(useCodex,forKey:"CodexChat.selected")
-            if useCodex != oldValue { invalidate(); refresh() }
+            guard backend != oldValue else { return }
+            invalidate()
+            defaults.set(backend.rawValue,forKey:"CodexChat.runtime")
+            let prefix = backend.preferencesPrefix
+            executable = defaults.string(forKey:prefix + "executable") ?? ""
+            model = defaults.string(forKey:prefix + "model") ?? ""
+            effort = defaults.string(forKey:prefix + "effort") ?? ""
+            direction = defaults.string(forKey:prefix + "direction") ?? ""
+            refresh()
         }
     }
     @Published private(set) var executable: String
@@ -27,7 +34,7 @@ final class CodexConnection: ObservableObject {
         didSet { defaults.set(palette.rawValue,forKey:"CodexChat.palette") }
     }
     @Published var direction: String {
-        didSet { defaults.set(direction,forKey:"CodexChat.direction") }
+        didSet { defaults.set(direction,forKey:backend.preferencesPrefix + "direction") }
     }
     @Published private(set) var models = [CodexModel]()
     @Published private(set) var version = ""
@@ -37,29 +44,38 @@ final class CodexConnection: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        useCodex = defaults.object(forKey:"CodexChat.selected") as? Bool ?? true
-        executable = defaults.string(forKey:"CodexChat.executable") ?? ""
-        model = defaults.string(forKey:"CodexChat.model") ?? ""
-        effort = defaults.string(forKey:"CodexChat.effort") ?? ""
+        let legacy = defaults.object(forKey:"CodexChat.selected") as? Bool ?? true
+        let current = ChatRuntime(rawValue:defaults.string(forKey:"CodexChat.runtime") ?? "") ?? (legacy ? .codex : .builtin)
+        let prefix = current.preferencesPrefix
+        backend = current
+        executable = defaults.string(forKey:prefix + "executable") ?? ""
+        model = defaults.string(forKey:prefix + "model") ?? ""
+        effort = defaults.string(forKey:prefix + "effort") ?? ""
         style = CodexStyle(rawValue:defaults.string(forKey:"CodexChat.style") ?? "") ?? .auto
         palette = CodexPalette(rawValue:defaults.string(forKey:"CodexChat.palette") ?? "") ?? .studio
-        direction = defaults.string(forKey:"CodexChat.direction") ?? ""
+        direction = defaults.string(forKey:prefix + "direction") ?? ""
     }
 
     var selected: CodexModel? {
         model.isEmpty ? models.first(where:\.isDefault) : models.first { $0.model == model }
     }
     var label: String {
-        selected?.displayName ?? (!model.isEmpty ? model : loading ? "正在读取模型" : "默认模型")
+        if let selected { return selected.displayName }
+        if loading { return "正在读取模型" }
+        if backend == .works { return models.isEmpty ? "读取模型" : "选择模型" }
+        return model.isEmpty ? "默认模型" : model
+    }
+    var destination: String {
+        [backend.title,selected?.providerName].compactMap { $0 }.joined(separator:" · ")
     }
     var runtime: CodexRuntime {
-        CodexRuntime(executable:executable,model:selected?.model ?? model,effort:effort)
+        CodexRuntime(executable:executable,model:selected?.model ?? model,effort:effort,backend:backend)
     }
 
     func select(_ slug: String) {
         guard slug.isEmpty || models.contains(where:{ $0.model == slug }) else { return }
         model = slug
-        defaults.set(slug,forKey:"CodexChat.model")
+        defaults.set(slug,forKey:backend.preferencesPrefix + "model")
         notice = nil
         if selected?.efforts.contains(effort) != true { chooseEffort("") }
     }
@@ -67,14 +83,14 @@ final class CodexConnection: ObservableObject {
     func chooseEffort(_ choice: String) {
         guard choice.isEmpty || selected?.efforts.contains(choice) == true else { return }
         effort = choice
-        defaults.set(effort,forKey:"CodexChat.effort")
+        defaults.set(effort,forKey:backend.preferencesPrefix + "effort")
     }
 
     func changeExecutable(_ path: String) {
         if path != executable {
             invalidate()
             executable = path
-            defaults.set(path,forKey:"CodexChat.executable")
+            defaults.set(path,forKey:backend.preferencesPrefix + "executable")
             select("")
             chooseEffort("")
         }
@@ -94,7 +110,7 @@ final class CodexConnection: ObservableObject {
     }
 
     func refresh(force: Bool = false) {
-        guard useCodex, !loading,
+        guard backend != .builtin, !loading,
               force || Date().timeIntervalSince(lastAttempt) > (error == nil ? 300 : 20) else { return }
         // The isolated smoke app supplies its own executable during setup.
         if !force && Bundle.main.bundleIdentifier?.hasSuffix(".qa") == true { return }
@@ -110,9 +126,15 @@ final class CodexConnection: ObservableObject {
                 guard generation == token else { return }
                 models = result.models
                 version = result.version
+                notice = nil
                 if !model.isEmpty && selected == nil {
-                    select("")
-                    notice = "之前选择的模型已不在列表中，已切回默认模型。"
+                    if backend == .works {
+                        // Do not silently route a request to a different Works provider.
+                        notice = "原来的滴普 Works 模型已不可用，请在聊天框重新选择。"
+                    } else {
+                        select("")
+                        notice = "之前选择的模型已不在列表中，已切回默认模型。"
+                    }
                 }
                 if !effort.isEmpty && selected?.efforts.contains(effort) != true { chooseEffort("") }
             } catch {
@@ -124,26 +146,44 @@ final class CodexConnection: ObservableObject {
 
     static func effortTitle(_ value: String) -> String {
         ["":"自动","minimal":"最低","low":"低","medium":"中","high":"高","xhigh":"极高",
-         "max":"最大","ultra":"超高","persistent":"持续","none":"关闭"][value] ?? value
+         "max":"最大","ultra":"超高","persistent":"持续","none":"关闭","off":"关闭"][value] ?? value
     }
 }
 
 struct CodexModelMenu: View {
     @ObservedObject var connection: CodexConnection
     let requiresVision: Bool
+
+    private var providers: [String] {
+        var seen = Set<String>()
+        return connection.models.compactMap(\.providerName).filter { seen.insert($0).inserted }
+    }
+
+    private func modelItems(_ items:[CodexModel]) -> some View {
+        ForEach(items,id:\.model) { item in
+            Button { connection.select(item.model) } label: {
+                let selected = item.model == connection.model
+                Label(item.displayName + (item.isDefault ? " · 默认" : "") +
+                      (item.supportsImages ? "" : " · 仅文本"),systemImage:selected ? "checkmark" :
+                        (item.supportsImages ? "photo" : "text.alignleft"))
+            }.disabled(requiresVision && !item.supportsImages)
+        }
+    }
+
     var body: some View {
         Menu {
             Button { connection.select("") } label: {
                 Label("跟随默认模型",systemImage:connection.model.isEmpty ? "checkmark" : "sparkles")
-            }
+            }.disabled(requiresVision && connection.models.first(where:\.isDefault)?.supportsImages == false)
             Divider()
-            ForEach(connection.models,id:\.model) { item in
-                Button { connection.select(item.model) } label: {
-                    let selected = item.model == connection.model
-                    Label(item.displayName + (item.isDefault ? " · 默认" : "") +
-                          (item.supportsImages ? "" : " · 仅文本"),systemImage:selected ? "checkmark" :
-                            (item.supportsImages ? "photo" : "text.alignleft"))
-                }.disabled(requiresVision && !item.supportsImages)
+            if connection.backend == .works {
+                ForEach(providers,id:\.self) { name in
+                    Section(name) {
+                        modelItems(connection.models.filter { $0.providerName == name })
+                    }
+                }
+            } else {
+                modelItems(connection.models)
             }
             Divider()
             if !connection.models.isEmpty { Text("带图片图标的模型支持看图") }
@@ -156,7 +196,7 @@ struct CodexModelMenu: View {
                 Image(systemName:"chevron.down").font(.system(size:9,weight:.medium))
             }
         }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize(horizontal:false,vertical:true)
-            .help("选择模型 · \(connection.label)" + (connection.selected?.supportsImages == true ? " · 支持图片" : ""))
+            .help("\(connection.destination) · \(connection.label)" + (connection.selected?.supportsImages == true ? " · 支持图片" : ""))
             .accessibilityLabel("选择模型，\(connection.label)")
     }
 }

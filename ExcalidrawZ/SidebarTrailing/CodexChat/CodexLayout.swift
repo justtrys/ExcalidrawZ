@@ -57,6 +57,7 @@ struct CodexLayout {
 
     func make() -> [Item] {
         guard !diagram.nodes.isEmpty else { return [] }
+        if style.isTriptych { return triptych() }
         var decor = [Item]()
         let boxes = style == .mind ? mindMap() : grid(decor:&decor)
         let byID = Dictionary(uniqueKeysWithValues:boxes.map { ($0.node.id,$0) })
@@ -357,7 +358,7 @@ struct CodexLayout {
         labeled.append(item)
     }
 
-    private func rect(_ x:Int,_ y:Int,_ w:Int,_ h:Int,fill:String,stroke:String,group:String? = nil) -> Item {
+    func rect(_ x:Int,_ y:Int,_ w:Int,_ h:Int,fill:String,stroke:String,group:String? = nil) -> Item {
         var item:Item = ["type":"rectangle","x":x,"y":y,"width":w,"height":h,
                          "roundness":["type":3],"roughness":0,"strokeWidth":1.5,
                          "backgroundColor":fill,"strokeColor":stroke,"fillStyle":"solid"]
@@ -365,14 +366,14 @@ struct CodexLayout {
         return item
     }
 
-    private func text(_ value:String,_ x:Int,_ y:Int,_ w:Int,_ size:Int,_ color:String,
+    func text(_ value:String,_ x:Int,_ y:Int,_ w:Int,_ size:Int,_ color:String,
                       center:Bool = false,group:String) -> Item {
         ["type":"text","x":x,"y":y,"width":w,"text":value,"fontSize":size,"fontFamily":2,
          "textAlign":center ? "center" : "left","verticalAlign":"top","strokeColor":color,
          "roughness":0,"autoResize":false,"groupIds":[group]]
     }
 
-    private func line(_ x:Int,_ y:Int,_ dx:Int,_ dy:Int,_ color:String,group:String) -> Item {
+    func line(_ x:Int,_ y:Int,_ dx:Int,_ dy:Int,_ color:String,group:String) -> Item {
         ["type":"line","x":x,"y":y,"width":abs(dx),"height":abs(dy),"points":[[0,0],[dx,dy]],"strokeColor":color,
          "strokeWidth":2,"roughness":0,"groupIds":[group]]
     }
@@ -439,7 +440,7 @@ struct CodexLayout {
     /// Restore a useful reading order when a model repeats coordinates or
     /// the user turns a radial tree into a process. Skip DFS back-edges for
     /// ranking only; the actual graph and all of its links are preserved.
-    private func inferredCells() -> [(Int,Int)] {
+    func inferredCells() -> [(Int,Int)] {
         let count = diagram.nodes.count
         if diagram.edges.isEmpty {
             let width = min(5,Int(ceil(sqrt(Double(count)))))

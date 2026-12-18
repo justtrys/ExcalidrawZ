@@ -24,6 +24,7 @@ if dest.exists():
 app=dest/'Contents'
 res=app/'Resources'
 res.mkdir(parents=True)
+shutil.copy2('CodexBuild/WorksBridge.cjs',res/'WorksBridge.cjs')
 (app/'MacOS').mkdir()
 (app/'Frameworks').mkdir()
 exe=app/'MacOS/ExcalidrawZ'
@@ -94,7 +95,7 @@ for key in list(info):
         del info[key]
 for item in info['CFBundleDocumentTypes']: item['LSHandlerRank']='Alternate'
 info.update(CFBundleExecutable='ExcalidrawZ',CFBundleIdentifier='io.github.justtrys.ExcalidrawZCodex',
-            CFBundleShortVersionString='2.6.0',CFBundleVersion='120.0',CFBundleName=name,
+            CFBundleShortVersionString='2.7.0',CFBundleVersion='121.0',CFBundleName=name,
             CFBundleDisplayName=name,CFBundleDevelopmentRegion='en',CFBundlePackageType='APPL',
             CFBundleIconFile=installed['CFBundleIconFile'],NSHighResolutionCapable=True,LSMinimumSystemVersion='15.0',
             NSPrincipalClass='NSApplication',NSHumanReadableCopyright='ExcalidrawZ © Chocoford · Codex community build')

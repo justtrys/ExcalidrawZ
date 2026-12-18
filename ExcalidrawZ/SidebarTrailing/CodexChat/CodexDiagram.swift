@@ -51,7 +51,7 @@ struct CodexDiagram: Codable, Equatable {
       "type":"object", "additionalProperties":false, "required":["message","title","subtitle","layout","groups","nodes","edges"],
       "properties":{
         "message":{"type":"string"},"title":{"type":"string"},"subtitle":{"type":"string"},
-        "layout":{"type":"string","enum":["flow","architecture","mind","swimlane","timeline","sketch"]},
+        "layout":{"type":"string","enum":["flow","architecture","mind","swimlane","timeline","sketch","paper","experiment","platform","dataflow"]},
         "groups":{"type":"array","items":{"type":"string"}},
         "nodes":{"type":"array","items":{
           "type":"object","additionalProperties":false,
@@ -86,7 +86,7 @@ struct CodexDiagram: Codable, Equatable {
                   (0..<48).contains(node.column), (0..<48).contains(node.row),
                   !node.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   node.label.count <= 100, (node.detail?.count ?? 0) <= 130 else {
-                throw CodexIssue.problem("图中有重复编号或无效节点，请让 Codex 简化图形。")
+                throw CodexIssue.problem("图中有重复编号或无效节点，请简化图形。")
             }
         }
         for edge in reply.edges {
