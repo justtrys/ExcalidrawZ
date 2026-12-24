@@ -86,14 +86,14 @@ extension LocalFolder {
         defer { resolved.url.stopAccessingSecurityScopedResource() }
 
         let oldURL = (url ?? filePath.map { URL(fileURLWithPath: $0) })?.standardizedFileURL
-        let locationChanged = oldURL != resolved.url
+        let locationChanged = oldURL?.path != resolved.url.path
         guard locationChanged || resolved.isStale else { return nil }
 
         let change = try context.performAndWait { () throws -> ResolvedLocationChange? in
             let previousURL = (self.url ?? self.filePath.map { URL(fileURLWithPath: $0) })?
                 .standardizedFileURL
 
-            if let previousURL, previousURL != resolved.url {
+            if let previousURL, previousURL.path != resolved.url.path {
                 try self.rebasePersistedURLs(
                     from: previousURL,
                     to: resolved.url,
@@ -114,13 +114,19 @@ extension LocalFolder {
                 try context.save()
             }
 
-            guard let previousURL, previousURL != resolved.url else { return nil }
+            guard let previousURL, previousURL.path != resolved.url.path else { return nil }
             return ResolvedLocationChange(oldURL: previousURL, newURL: resolved.url)
         }
 
         if let change {
             let folderID = objectID
             DispatchQueue.main.async {
+                // Apply session changes on the UI queue, after the rebase commits.
+                for (url, fileID) in ExcalidrawFile.localFileURLIDMapping {
+                    guard let next = url.rebased(from: change.oldURL, to: change.newURL) else { continue }
+                    ExcalidrawFile.localFileURLIDMapping[url] = nil
+                    ExcalidrawFile.localFileURLIDMapping[next] = fileID
+                }
                 NotificationCenter.default.post(
                     name: .localFolderResolvedLocationDidChange,
                     object: folderID,
@@ -139,17 +145,13 @@ extension LocalFolder {
         to newRootURL: URL,
         context: NSManagedObjectContext
     ) throws {
-        func updateFolder(_ folder: LocalFolder) {
+        for folder in try Self.cachedSubtrees([self], in: context) {
             if let sourceURL = folder.url ?? folder.filePath.map({ URL(fileURLWithPath: $0) }),
                let destinationURL = sourceURL.rebased(from: oldRootURL, to: newRootURL) {
-                folder.url = destinationURL
-                folder.filePath = destinationURL.filePath
-            }
-            for case let child as LocalFolder in folder.children?.allObjects ?? [] {
-                updateFolder(child)
+                folder.url = URL(fileURLWithPath: destinationURL.path, isDirectory: true)
+                folder.filePath = folder.url?.filePath
             }
         }
-        updateFolder(self)
 
         let checkpointRequest = NSFetchRequest<LocalFileCheckpoint>(entityName: "LocalFileCheckpoint")
         for checkpoint in try context.fetch(checkpointRequest) {
@@ -158,15 +160,8 @@ extension LocalFolder {
                 checkpoint.url = destinationURL
             }
         }
-
-        let existingMappings = ExcalidrawFile.localFileURLIDMapping
-        for (sourceURL, fileID) in existingMappings {
-            guard let destinationURL = sourceURL.rebased(from: oldRootURL, to: newRootURL) else { continue }
-            ExcalidrawFile.localFileURLIDMapping[sourceURL] = nil
-            ExcalidrawFile.localFileURLIDMapping[destinationURL] = fileID
-        }
     }
-    
+
     private struct InvalidScopedURLError: Error {}
     private struct StartAccessingSecurityScopedResourceError: LocalizedError {
         var errorDescription: String? { "Start accessing security scoped resource failed." }
@@ -324,23 +319,43 @@ extension LocalFolder {
             .folder
     }
 
-    static func deepestFolder(
-        containingLocalFileAt fileURL: URL,
+    /// Resolve just the ancestry of an explicitly opened file. A search result
+    /// can be in a branch the sidebar has never expanded.
+    static func navigationFolder(
+        for fileURL: URL,
         in context: NSManagedObjectContext
     ) throws -> LocalFolder? {
-        let parentURL = fileURL.deletingLastPathComponent().standardizedFileURL
-        let request = NSFetchRequest<LocalFolder>(entityName: "LocalFolder")
+        let parent = fileURL.deletingLastPathComponent().standardizedFileURL
+        guard let root = try rootFolder(containing: parent, in: context),
+              let rootURL = root.url?.standardizedFileURL else { return nil }
+        if rootURL.path == parent.path { return root }
 
-        return try context.fetch(request)
-            .compactMap { folder -> (folder: LocalFolder, url: URL)? in
-                guard let folderPath = folder.filePath else { return nil }
-                let folderURL = URL(fileURLWithPath: folderPath, isDirectory: true)
-                    .standardizedFileURL
-                guard parentURL.isContained(in: folderURL) else { return nil }
-                return (folder, folderURL)
+        var paths: [URL] = []
+        var cursor = parent
+        while cursor.path != rootURL.path {
+            guard cursor.path != "/" else { return nil }
+            paths.append(cursor)
+            cursor.deleteLastPathComponent()
+        }
+        let request = NSFetchRequest<LocalFolder>(entityName: "LocalFolder")
+        request.predicate = NSPredicate(format: "filePath IN %@", paths.map(\.filePath))
+        let existing = Dictionary(grouping: try context.fetch(request), by: \.filePath)
+        return try root.withSecurityScopedURL { scoped in
+            guard scoped.hasSameFileSystemPath(as: rootURL) else { return root }
+            var current = root
+            for url in paths.reversed() {
+                if let saved = existing[url.filePath]?.first(where: { $0.parent == current }) {
+                    current = saved
+                } else {
+                    guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isHiddenKey, .isSymbolicLinkKey]),
+                          values.isDirectory == true, values.isSymbolicLink != true,
+                          values.isHidden != true else { break }
+                    current = current.addNavigationChild(at: url, in: context)
+                }
             }
-            .max { $0.url.path.count < $1.url.path.count }?
-            .folder
+            if context.hasChanges { try context.save() }
+            return current
+        }
     }
 
     private static func securityScopedBookmarkData(forLocalFileAt fileURL: URL) async throws -> Data? {
@@ -376,80 +391,117 @@ extension LocalFolder {
         return try await action()
     }
 
-    private static func localFolder(
-        for url: URL,
-        parent: LocalFolder,
-        context: NSManagedObjectContext
-    ) throws -> LocalFolder {
-        let fetchRequest = NSFetchRequest<LocalFolder>(entityName: "LocalFolder")
-        fetchRequest.predicate = NSPredicate(format: "filePath == %@", url.filePath)
-        fetchRequest.fetchLimit = 1
-
-        if let existingFolder = try context.fetch(fetchRequest).first {
-            existingFolder.parent = parent
-            return existingFolder
-        }
-
-        let child = try LocalFolder(url: url, context: context)
-        child.parent = parent
+    /// Descendants use the top-level bookmark (see resolvedAccessURLs).
+    /// Preserve existing bookmarks but do not mint thousands of redundant
+    /// security-scoped bookmarks when a wide directory is first expanded.
+    @discardableResult
+    private func addNavigationChild(at url: URL, in context: NSManagedObjectContext) -> LocalFolder {
+        let child = LocalFolder(context: context)
+        child.url = url
+        child.filePath = url.filePath
+        child.importedAt = Date()
+        child.parent = self
         return child
     }
-    
-    func refreshChildren(
-        context: NSManagedObjectContext,
-        recursively: Bool = true
-    ) throws {
-        try refreshResolvedLocation(context: context)
-        try self.withSecurityScopedURL { url in
+
+    struct Drawing: Equatable, Sendable {
+        let url: URL
+        let modified: Date?
+        let created: Date?
+    }
+
+    /// One directory listing feeds both halves of the sidebar. Never descend
+    /// into the listed directories, even when their children are cached.
+    func readLevel(in context: NSManagedObjectContext) throws -> [Drawing]? {
+        try withSecurityScopedURL { directory in
+            // Leave the current tree untouched until the root rename commits.
+            guard url?.hasSameFileSystemPath(as: directory) == true else { return nil }
             guard let contents = try Self.materializedDirectoryContents(
-                at: url,
-                includingPropertiesForKeys: [.nameKey, .isHiddenKey]
-            ) else { return }
-            try context.performAndWait {
-                let fetchRequest = NSFetchRequest<LocalFolder>(entityName: "LocalFolder")
-                fetchRequest.predicate = NSPredicate(format: "parent = %@", self)
-                let childeren = try context.fetch(fetchRequest)
-                /// Children folders that should be deleted
-                var missingChidren = childeren
-                for url in contents.filter({
-                    $0.isDirectory && (try? $0.resourceValues(forKeys: [.isHiddenKey]))?.isHidden == false
-                }) {
-                    /// If found, remove from `missingChidren`
-                    if let index = missingChidren.firstIndex(where: {$0.url == url}) {
-                        missingChidren.remove(at: index)
-                    }
-                    
-                    /// If self.children already contains this folder, skip
-                    if self.children?.contains(where: {
-                        if let child = $0 as? LocalFolder {
-                            return child.url == url
-                        }
-                        return false
-                    }) == true {
-                        continue
-                    }
-                    /// Otherwise, create/reuse a LocalFolder instance and add it to children
-                    let child = try Self.localFolder(for: url, parent: self, context: context)
-                    self.addToChildren(child)
+                at: directory,
+                includingPropertiesForKeys: [
+                    .isDirectoryKey, .isHiddenKey, .isSymbolicLinkKey,
+                    .contentModificationDateKey, .creationDateKey
+                ]
+            ) else { return nil }
+
+            var drawings: [Drawing] = []
+            var directories: [String: URL] = [:]
+            var unknown: Set<String> = []
+            for item in contents {
+                guard let info = try? item.resourceValues(forKeys: [
+                    .isDirectoryKey, .isHiddenKey, .isSymbolicLinkKey,
+                    .contentModificationDateKey, .creationDateKey
+                ]), let isDirectory = info.isDirectory else {
+                    // A provider can temporarily fail to return metadata.
+                    unknown.insert(item.standardizedFileURL.filePath)
+                    continue
                 }
-                
-                /// remove missing children folders
-                for folder in missingChidren {
-                    // also delete all children of this folder
-                    try deleteLocalFolder(folder, context: context)
-                }
-                
-                if recursively {
-                    for case let subfolder as LocalFolder in self.children?.allObjects ?? [] {
-                        try subfolder.refreshChildren(context: context)
+                if isDirectory {
+                    if info.isHidden != true, info.isSymbolicLink != true {
+                        let canonical = item.standardizedFileURL
+                        directories[canonical.filePath] = canonical
                     }
+                } else if item.pathExtension == "excalidraw" ||
+                            (["svg", "png"].contains(item.pathExtension)
+                             && item.deletingPathExtension().pathExtension == "excalidraw") {
+                    drawings.append(Drawing(url: item.standardizedFileURL, modified: info.contentModificationDate, created: info.creationDate))
                 }
-                
-                try context.save()
             }
+
+            let request = NSFetchRequest<LocalFolder>(entityName: "LocalFolder")
+            request.predicate = NSPredicate(format: "parent == %@", self)
+            request.returnsObjectsAsFaults = false
+            var missing: [LocalFolder] = []
+            for child in try context.fetch(request) {
+                guard let path = child.url?.standardizedFileURL.filePath ?? child.filePath,
+                      !unknown.contains(path) else { continue }
+                if directories.removeValue(forKey: path) == nil {
+                    missing.append(child)
+                }
+            }
+            if !directories.isEmpty {
+                // A separately linked root belongs to the user, not this cache.
+                let roots = NSFetchRequest<LocalFolder>(entityName: "LocalFolder")
+                roots.predicate = NSPredicate(format: "parent == nil")
+                for root in try context.fetch(roots) {
+                    if let path = root.url?.standardizedFileURL.filePath ?? root.filePath { directories[path] = nil }
+                }
+                for directory in directories.values {
+                    addNavigationChild(at: directory, in: context)
+                }
+            }
+            try Self.deleteSubtrees(missing, in: context)
+            if context.hasChanges { try context.save() }
+            return drawings
         }
     }
-    
+
+    /// The model uses Nullify, so explicitly delete cached descendants. Fetch
+    /// by level and commit once, without a fetch/save pair for every node.
+    static func deleteSubtrees(_ roots: [LocalFolder], in context: NSManagedObjectContext) throws {
+        guard !roots.isEmpty else { return }
+        for node in try cachedSubtrees(roots, in: context).reversed() { context.delete(node) }
+    }
+
+    private static func cachedSubtrees(_ roots: [LocalFolder], in context: NSManagedObjectContext) throws -> [LocalFolder] {
+        var level = roots
+        var all = roots
+        // Bound SQLite bind parameters even for very wide directories.
+        while !level.isEmpty {
+            var next: [LocalFolder] = []
+            for start in stride(from: 0, to: level.count, by: 400) {
+                let parents = Array(level[start...].prefix(400))
+                let request = NSFetchRequest<LocalFolder>(entityName: "LocalFolder")
+                request.predicate = NSPredicate(format: "parent IN %@", parents)
+                request.returnsObjectsAsFaults = false
+                next.append(contentsOf: try context.fetch(request))
+            }
+            all.append(contentsOf: next)
+            level = next
+        }
+        return all
+    }
+
     func getFiles<T>(
         deep: Bool,
         properties: [URLResourceKey]? = nil,
@@ -566,24 +618,4 @@ struct LocalFolderPathError: LocalizedError {
 //            }
 //        }
 //    }
-}
-
-
-func deleteLocalFolder(
-    _ folder: LocalFolder,
-    withChildren: Bool = true,
-    context: NSManagedObjectContext
-) throws {
-    try context.performAndWait {
-        let children: [LocalFolder] = folder.children?.allObjects.compactMap { $0 as? LocalFolder } ?? []
-        if withChildren {
-            for child in children {
-                try deleteLocalFolder(child, withChildren: true, context: context)
-            }
-        }
-        
-        context.delete(folder)
-        
-        try context.save()
-    }
 }

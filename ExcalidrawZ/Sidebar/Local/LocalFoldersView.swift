@@ -15,42 +15,17 @@ struct LocalFoldersView: View {
     @AppStorage("FolderStructureStyle") var folderStructStyle: FolderStructureStyle = .disclosureGroup
 
     @Environment(\.managedObjectContext) private var viewContext
-    @Environment(\.alertToast) private var alertToast
     @EnvironmentObject private var fileState: FileState
     @EnvironmentObject private var sidebarDragState: ItemDragState
 
-    var folder: LocalFolder
+    @ObservedObject var folder: LocalFolder
     var sortField: ExcalidrawFileSortField
-    var showFiles: Bool
+    var showFiles: Bool = true
     var onDeleteSelected: () -> Void
 
     @State private var showFolderNotFoundAlert = false
     @State private var folderNotFoundMessage = ""
         
-    @FetchRequest
-    private var folderChildren: FetchedResults<LocalFolder>
-    
-    init(folder: LocalFolder,
-         sortField: ExcalidrawFileSortField,
-         showFiles: Bool = true,
-         onDeleteSelected: @escaping () -> Void
-    ) {
-        self.folder = folder
-        self.sortField = sortField
-        self._folderChildren = FetchRequest(
-            sortDescriptors: [
-                NSSortDescriptor(keyPath: \LocalFolder.rank, ascending: true),
-                NSSortDescriptor(keyPath: \LocalFolder.filePath, ascending: true),
-            ],
-            predicate: NSPredicate(format: "parent = %@", folder),
-            animation: .default
-        )
-        self.showFiles = showFiles
-        self.onDeleteSelected = onDeleteSelected
-    }
-    
-    let paddingBase: CGFloat = 14
-    
     var isSelectedBinding: Binding<Bool> {
         Binding {
             (
@@ -97,9 +72,6 @@ struct LocalFoldersView: View {
         } message: {
             Text(folderNotFoundMessage)
         }
-        .task(id: folder.objectID) {
-            await refreshImmediateChildren()
-        }
     }
     
     var dragItemURL: URL? {
@@ -145,13 +117,17 @@ struct LocalFoldersView: View {
             isSelected: isSelectedBinding,
             isExpanded: $isExpanded
         ) {
-            ForEach(folderChildren) { folder in
-                LocalFoldersView(folder: folder, sortField: sortField, showFiles: showFiles) {
-                    handleSelectedDeletion()
+            if isExpanded {
+                LocalFolderContents(folder: folder, sortField: sortField) { children, files, flags in
+                    ForEach(children) { child in
+                        LocalFoldersView(folder: child, sortField: sortField, showFiles: showFiles) {
+                            handleSelectedDeletion(child)
+                        }
+                    }
+                    if showFiles {
+                        LocalFileRows(folder: folder, files: files, updateFlags: flags)
+                    }
                 }
-            }
-            if showFiles {
-                LocalFilesListContentView(folder: folder, sortField: sortField)
             }
         } label: {
             LocalFolderRowView(
@@ -215,63 +191,52 @@ struct LocalFoldersView: View {
     
     @ViewBuilder
     private func treeView() -> some View {
-        TreeStructureView(
-            children: folderChildren,
-            paddingLeading: 6
-        ) {
-            LocalFolderRowView(
-                folder: folder,
-                onDelete: onDeleteSelected
-            )
-            .id(SidebarGroupScrollTarget.localFolder(folder.objectID))
-            .modifier(LocalFolderDragModifier(folder: folder))
-            .modifier(
-                LocalFolderContextMenuModifier(
-                    folder: folder,
-                    canExpand: true,
-                )
-            )
-        } childView: { child in
-            LocalFoldersView(folder: child, sortField: sortField) {
-                handleSelectedDeletion()
-            }
-        }
-    }
-    
-    private func handleSelectedDeletion() {
-        // switch current folder first if necessary.
-        if fileState.currentActiveGroup == .localFolder(folder) {
-            guard let index = folderChildren.firstIndex(of: folder) else {
-                return
-            }
-            if index == 0 {
-                if folderChildren.count > 1 {
-                    fileState.currentActiveGroup = .localFolder(folderChildren[1])
-                } else {
-                    fileState.currentActiveGroup = nil
+        LocalFolderContents(folder: folder, sortField: sortField) { children, _, _ in
+            TreeStructureView(children: children, paddingLeading: 6) {
+                LocalFolderRowView(folder: folder, onDelete: onDeleteSelected)
+                    .id(SidebarGroupScrollTarget.localFolder(folder.objectID))
+                    .modifier(LocalFolderDragModifier(folder: folder))
+                    .modifier(LocalFolderContextMenuModifier(folder: folder, canExpand: true))
+            } childView: { child in
+                LocalFoldersView(folder: child, sortField: sortField, showFiles: showFiles) {
+                    handleSelectedDeletion(child)
                 }
-            } else {
-                fileState.currentActiveGroup = .localFolder(folderChildren[0])
             }
         }
     }
 
-    private func refreshImmediateChildren() async {
-        let folderID = folder.objectID
-        let context = PersistenceController.shared.newTaskContext()
-
-        do {
-            try await context.perform {
-                guard let folder = try context.existingObject(with: folderID) as? LocalFolder else {
-                    return
-                }
-                try folder.refreshChildren(context: context, recursively: false)
-            }
-        } catch is CancellationError {
-            return
-        } catch {
-            alertToast(error)
+    private func handleSelectedDeletion(_ child: LocalFolder) {
+        if fileState.currentActiveGroup == .localFolder(child) {
+            fileState.currentActiveGroup = .localFolder(folder)
         }
     }
-    
+}
+
+/// Keep both the fetched-results controller and file subscriptions out of a
+/// collapsed row. The two sections consume the same background enumeration.
+private struct LocalFolderContents<Content: View>: View {
+    @FetchRequest private var children: FetchedResults<LocalFolder>
+    let folder: LocalFolder
+    let sortField: ExcalidrawFileSortField
+    let content: (FetchedResults<LocalFolder>, [URL], [URL: Date]) -> Content
+
+    init(folder: LocalFolder, sortField: ExcalidrawFileSortField,
+         @ViewBuilder content: @escaping (FetchedResults<LocalFolder>, [URL], [URL: Date]) -> Content) {
+        self.folder = folder
+        self.sortField = sortField
+        self.content = content
+        _children = FetchRequest(
+            sortDescriptors: [
+                NSSortDescriptor(keyPath: \LocalFolder.rank, ascending: true),
+                NSSortDescriptor(keyPath: \LocalFolder.filePath, ascending: true)
+            ],
+            predicate: NSPredicate(format: "parent == %@", folder)
+        )
+    }
+
+    var body: some View {
+        LocalFilesProvider(folder: folder, sortField: sortField) { files, flags in
+            content(children, files, flags)
+        }
+    }
 }

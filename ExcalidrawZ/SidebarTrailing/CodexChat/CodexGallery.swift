@@ -2,31 +2,56 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The welcome cards and enlarged examples use the real Excalidraw renderer.
-/// This cache holds only the built-in examples. No document data is stored.
+import ImageIO
+
+/// The welcome grid never enumerates or renders the active document. Each
+/// palette has one contact sheet generated from the real editor by --thumbnails.
 @MainActor
 final class CodexGallery: ObservableObject {
     static let shared = CodexGallery()
-    @Published private(set) var previews = [CodexPalette:[CodexStyle:CodexCanvas.Preview]]()
-    @Published private(set) var error: String?
+    @Published private(set) var thumbnails = [CodexPalette: [CodexStyle: NSImage]]()
 
-    func load(_ canvas: CodexCanvas?, palette: CodexPalette = .studio, styles: [CodexStyle] = CodexStyle.recipes) async {
-        guard let canvas else { return }
-        error = nil
-        for style in styles where previews[palette]?[style] == nil {
-            for attempt in 0..<4 {
-                guard !Task.isCancelled else { return }
-                do {
-                    let preview = try await canvas.preview(style.exampleDiagram,style:style,palette:palette)
-                    previews[palette,default:[:]][style] = preview
-                    error = nil
-                    break
-                } catch {
-                    if attempt == 3 { self.error = error.localizedDescription; return }
-                    try? await Task.sleep(nanoseconds:600_000_000)
-                }
-            }
+    func loadThumbnails(_ palette: CodexPalette) async {
+        guard thumbnails[palette] == nil,
+              let url = Bundle.main.url(forResource: "recipes-" + palette.rawValue, withExtension: "jpg") else { return }
+        let images = await Self.decode(url)
+        guard !Task.isCancelled, thumbnails[palette] == nil else { return }
+        thumbnails[palette] = images.mapValues { NSImage(cgImage: $0, size: NSSize(width: 180, height: 90)) }
+    }
+
+    private nonisolated static func decode(_ url: URL) async -> [CodexStyle: CGImage] {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let sheet = CGImageSourceCreateImageAtIndex(source, 0,
+                [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
+              sheet.width == 360, sheet.height == 180 * CodexStyle.recipes.count else { return [:] }
+        var images: [CodexStyle: CGImage] = [:]
+        for (index, style) in CodexStyle.recipes.enumerated() {
+            images[style] = sheet.cropping(to: CGRect(x: 0, y: index * 180, width: 360, height: 180))
         }
+        return images
+    }
+
+    struct Key: Hashable {
+        let style: CodexStyle
+        let palette: CodexPalette
+    }
+
+    // Keep only three full-sized built-in previews. A presented sheet retains
+    // its own preview if other windows subsequently evict the cache entry.
+    private var recent: [(Key, CodexCanvas.Preview)] = []
+
+    func cached(_ key: Key) -> CodexCanvas.Preview? {
+        recent.first(where: { $0.0 == key })?.1
+    }
+
+    func render(_ key: Key, canvas: CodexCanvas) async throws -> CodexCanvas.Preview {
+        if let preview = cached(key) { return preview }
+        let preview = try await canvas.preview(key.style.exampleDiagram, style: key.style, palette: key.palette)
+        try Task.checkCancellation()
+        recent.removeAll { $0.0 == key }
+        recent.insert((key, preview), at: 0)
+        if recent.count > 3 { recent.removeLast() }
+        return preview
     }
 }
 
@@ -51,7 +76,6 @@ extension CodexStyle {
 struct CodexWelcome: View {
     @ObservedObject private var connection = CodexConnection.shared
     @ObservedObject private var gallery = CodexGallery.shared
-    let canvas: CodexCanvas?
     let open: (CodexStyle) -> Void
     @State private var dense = true
     private var styles: [CodexStyle] { dense ? CodexStyle.triptychs : CodexStyle.essentials }
@@ -79,7 +103,7 @@ struct CodexWelcome: View {
                         Button { open(style) } label: {
                             VStack(alignment:.leading,spacing:8) {
                                 SwiftUI.Group {
-                                    if let image = gallery.previews[connection.palette]?[style]?.image {
+                                    if let image = gallery.thumbnails[connection.palette]?[style] {
                                         Image(nsImage:image).resizable().scaledToFit().padding(6)
                                     } else {
                                         Image(systemName:style.symbol).font(.title).foregroundStyle(style.accent)
@@ -99,19 +123,15 @@ struct CodexWelcome: View {
                         }.buttonStyle(.plain).help(style.summary)
                     }
                 }
-                if let error = gallery.error {
-                    Button("重新载入示例") { Task { await gallery.load(canvas,palette:connection.palette) } }
-                        .buttonStyle(.link).font(.callout).help(error)
-                }
             }.padding(15)
-        }.task(id:[canvas?.fileID ?? "",connection.palette.rawValue,String(dense)]) {
-            await gallery.load(canvas,palette:connection.palette,styles:styles)
+        }.task(id: connection.palette) {
+            await gallery.loadThumbnails(connection.palette)
         }
     }
 }
 
 struct CodexGallerySheet: View {
-    @ObservedObject private var gallery = CodexGallery.shared
+    private let gallery = CodexGallery.shared
     @Environment(\.dismiss) private var dismiss
     @State var style: CodexStyle
     @State var palette: CodexPalette = .studio
@@ -122,7 +142,33 @@ struct CodexGallerySheet: View {
     @State private var enlarged = false
     private var styles: [CodexStyle] { style.isTriptych ? CodexStyle.triptychs : CodexStyle.essentials }
     private var currentPrompt: String { prompts[style] ?? style.example }
-    private var preview: CodexCanvas.Preview? { gallery.previews[palette]?[style] }
+    @State private var full: (CodexGallery.Key, CodexCanvas.Preview)?
+    @State private var error: String?
+    @State private var retry = 0
+    private var key: CodexGallery.Key { .init(style: style, palette: palette) }
+    private var preview: CodexCanvas.Preview? {
+        full?.0 == key ? full?.1 : gallery.cached(key)
+    }
+
+    private func loadPreview() async {
+        error = nil
+        guard let canvas else {
+            error = "请先打开一个本地画布。"
+            return
+        }
+        let requested = key
+        do {
+            // Do not render intermediate choices while scrubbing the picker.
+            if gallery.cached(requested) == nil { try await Task.sleep(nanoseconds: 90_000_000) }
+            let image = try await gallery.render(requested, canvas: canvas)
+            try Task.checkCancellation()
+            full = (requested, image)
+        } catch is CancellationError {
+            return
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
     private var category: Binding<Bool> {
         Binding(get:{ style.isTriptych },set:{ style = $0 ? .paper : .flow })
     }
@@ -172,10 +218,10 @@ struct CodexGallerySheet: View {
                     Button { enlarged = true } label: {
                         Image(nsImage:preview.image).resizable().scaledToFit().padding(13)
                     }.buttonStyle(.plain).help("放大查看可编辑样例")
-                } else if let error = gallery.error {
+                } else if let error {
                     VStack {
                         Text(error).foregroundStyle(Color.black)
-                        Button("重试") { Task { await gallery.load(canvas,palette:palette,styles:[style]) } }
+                        Button("重试") { retry &+= 1 }
                     }
                 } else { ProgressView() }
             }.frame(maxWidth:.infinity).frame(height:style.isTriptych ? 323 : 294)
@@ -216,8 +262,8 @@ struct CodexGallerySheet: View {
                 .textFieldStyle(.plain).font(.body).lineLimit(4...5).padding(10)
                 .background(.background,in:RoundedRectangle(cornerRadius:9))
             HStack {
-                Button("另存为 .excalidraw…") { gallery.previews[palette]?[style]?.save(name:style.title) }
-                    .disabled(gallery.previews[palette]?[style] == nil)
+                Button("另存为 .excalidraw…") { preview?.save(name:style.title) }
+                    .disabled(preview == nil)
                 Button("复制提示词") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(currentPrompt,forType:.string)
@@ -231,7 +277,7 @@ struct CodexGallerySheet: View {
             .sheet(isPresented:$enlarged) {
                 if let preview { CodexPreviewSheet(image:preview.image,save:{ preview.save(name:style.title) }) }
             }
-            .task(id:[canvas?.fileID ?? "",style.rawValue,palette.rawValue]) { await gallery.load(canvas,palette:palette,styles:[style]) }
+            .task(id:[canvas?.fileID ?? "",style.rawValue,palette.rawValue,String(retry)]) { await loadPreview() }
     }
 }
 

@@ -19,7 +19,6 @@ extension Notification.Name {
 
 struct LocalFileRowView: View {
     @Environment(\.managedObjectContext) private var viewContext
-    @Environment(\.alertToast) private var alertToast
     
     var file: URL
     var updateFlag: Date?
@@ -40,7 +39,6 @@ struct LocalFileRowView: View {
         var isUploaded = false
     }
     
-    @State private var modifiedDate: Date = .distantPast
     @State private var fileStatus: FileStatus?
     private var iCloudState: ICloudFileStatus? {
         fileStatus?.iCloudStatus
@@ -101,7 +99,7 @@ struct LocalFileRowView: View {
                 ? file.deletingPathExtension().deletingPathExtension().lastPathComponent
                 : file.deletingPathExtension().lastPathComponent,
                 fileType: fileType,
-                updatedAt: modifiedDate
+                updatedAt: updateFlag ?? .distantPast
             ) {
                 if let iCloudState {
                     if isWaitingForOpeningFile {
@@ -134,13 +132,7 @@ struct LocalFileRowView: View {
         .modifier(LocalFileRowContextMenuModifier(file: file))
         .modifier(LocalFileDragModifier(file: file))
         .bindFileStatus(for: .localFile(file), status: $fileStatus)
-        .watch(value: file) { newValue in
-            updateModifiedDate()
-            isWaitingForOpeningFile = false
-        }
-        .watch(value: updateFlag) { _ in
-            updateModifiedDate()
-        }
+        .onChange(of: file) { _ in isWaitingForOpeningFile = false }
         .onAppear {
             selectionState.bind(file: file, fileState: fileState)
         }
@@ -163,23 +155,6 @@ struct LocalFileRowView: View {
             
             if let folder = (try? viewContext.fetch(fetchRequest))?.first {
                 fileState.currentActiveGroup = .localFolder(folder)
-            }
-        }
-    }
-    
-    private func updateModifiedDate() {
-        let file = self.file
-        Task {
-            do {
-                let modifiedDate = try await LocalFolder.modificationDate(
-                    forLocalFileAt: file
-                )
-                guard self.file == file else { return }
-                self.modifiedDate = modifiedDate ?? .distantPast
-            } catch {
-                guard self.file == file else { return }
-                self.modifiedDate = .distantPast
-                alertToast(error)
             }
         }
     }

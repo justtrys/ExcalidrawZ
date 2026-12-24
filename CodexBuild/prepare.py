@@ -158,6 +158,7 @@ extension View {
 qa = src/'CanvasSmoke.swift'
 if testing:
     write(qa, Path('CodexBuild/Tests/CanvasSmoke.swift').read_text())
+    write(src/'LinkedFolderSmoke.swift', Path('CodexBuild/Tests/LinkedFolderSmoke.swift').read_text())
     inspector = src/'InspectorPresentation.swift'
     anchor = '.modifier(ExcalidrawLibraryImporter(items: $librariesToImport))'
     write(inspector,inspector.read_text().replace(anchor,anchor+'''

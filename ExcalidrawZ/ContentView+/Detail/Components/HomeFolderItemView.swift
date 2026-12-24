@@ -6,7 +6,40 @@
 //
 
 import SwiftUI
+import Combine
 import ChocofordUI
+
+/// A card used to enumerate its directory twice on every SwiftUI evaluation,
+/// including hover and selection. Only visible cards need a count.
+private struct LinkedItemCount: View {
+    @ObservedObject var folder: LocalFolder
+    @Environment(\.scenePhase) private var phase
+    @EnvironmentObject private var folders: LocalFolderState
+    @State private var count: Int?
+    @State private var revision = 0
+
+    var body: some View {
+        let path = folder.url?.standardizedFileURL.path ?? ""
+        let id = folder.objectID
+        SwiftUI.Group {
+            if let count { Text(localizable: .homeGroupItemsFormatter(count)) }
+            else { Text(verbatim: "…") }
+        }
+        .task(id: [path, String(phase == .active), String(revision)]) {
+            guard phase == .active, !path.isEmpty else { return }
+            if revision != 0 { try? await Task.sleep(nanoseconds: 160_000_000) }
+            let result = try? await LinkedFolderReader.shared.itemCount(id)
+            guard !Task.isCancelled, let result, result != count else { return }
+            count = result
+        }
+        .onReceive(folders.itemCreatedPublisher.merge(with: folders.itemRemovedPublisher)) { file in
+            if (file as NSString).deletingLastPathComponent == path { revision &+= 1 }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .linkedDirectoryDidChange)) { event in
+            if (event.object as? Set<String>)?.contains(path) == true { revision &+= 1 }
+        }
+    }
+}
 
 struct HomeFolderItemView: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -37,9 +70,15 @@ struct HomeFolderItemView: View {
                     .font(.headline)
                     .lineLimit(1)
                 if #available(macOS 13.0, iOS 16.0, *) {
-                    Text(localizable: .homeGroupItemsFormatter(itemsCount))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    SwiftUI.Group {
+                        if let localFolder {
+                            LinkedItemCount(folder: localFolder)
+                        } else {
+                            Text(localizable: .homeGroupItemsFormatter(itemsCount))
+                        }
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 } else {
                    
                 }

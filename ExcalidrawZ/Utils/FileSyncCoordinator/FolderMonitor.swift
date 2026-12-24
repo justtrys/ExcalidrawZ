@@ -12,6 +12,10 @@ import Logging
 import FSEventsWrapper
 #endif
 
+extension Notification.Name {
+    static let linkedDirectoryDidChange = Notification.Name("linkedDirectoryDidChange")
+}
+
 /// Monitors a folder for file system changes and iCloud status updates.
 ///
 /// This actor provides dual monitoring:
@@ -187,6 +191,9 @@ actor MacOSFileSystemMonitor: FileSystemMonitorProtocol {
     private let onEvent: (FileEvent) async -> Void
 
     private var monitorTask: Task<Void, Never>?
+    private var directoryTask: Task<Void, Never>?
+    private var changedParents = Set<String>()
+    private var movedDirectories = Set<String>()
 
     init(
         folderURL: URL,
@@ -225,30 +232,68 @@ actor MacOSFileSystemMonitor: FileSystemMonitorProtocol {
     func stop() async {
         monitorTask?.cancel()
         monitorTask = nil
+        directoryTask?.cancel()
+        directoryTask = nil
+        changedParents.removeAll()
+        movedDirectories.removeAll()
+    }
+
+    // A checkout can send thousands of directory events. Batch them on the
+    // monitor actor; only a matching expanded parent will request a listing.
+    private func directoryChanged(_ path: String, moved: Bool = false) {
+        if moved, !path.contains("/.") { movedDirectories.insert(path) }
+        changedParents.insert((path as NSString).deletingLastPathComponent)
+        guard directoryTask == nil else { return }
+        directoryTask = Task {
+            do { try await Task.sleep(nanoseconds: 160_000_000) } catch { return }
+            // FSEvents reports physical paths (e.g. /private/var), while
+            // bookmark URLs can use /var. Normalize once per unique parent.
+            let paths = Set(changedParents.map { ($0 as NSString).standardizingPath })
+            let moved = Set(movedDirectories.map { fileURL($0).path })
+            movedDirectories.removeAll()
+            changedParents.removeAll(keepingCapacity: false)
+            directoryTask = nil
+            await MainActor.run {
+                if !moved.isEmpty { LinkedDrawingIndex.shared.movedDirectories(moved) }
+                NotificationCenter.default.post(name: .linkedDirectoryDidChange, object: paths)
+            }
+        }
+    }
+
+    private func fileURL(_ path: String) -> URL {
+        // Standardize the parent, since a removed file no longer exists.
+        let parent = (path as NSString).deletingLastPathComponent
+        return URL(fileURLWithPath: (parent as NSString).standardizingPath, isDirectory: true)
+            .appendingPathComponent((path as NSString).lastPathComponent, isDirectory: false)
     }
 
     private func handleFSEvent(_ event: FSEvent) async {
         switch event {
+        case .itemCreated(let path, .dir, _, _):
+            directoryChanged(path)
+        case .itemRemoved(let path, .dir, _, _), .itemRenamed(let path, .dir, _, _):
+            directoryChanged(path, moved: true)
+
         case .itemCreated(let path, let itemType, _, _):
             if shouldMonitorFile(path: path, itemType: itemType) {
-                await onEvent(.created(URL(fileURLWithPath: path)))
+                await onEvent(.created(fileURL(path)))
             }
 
         case .itemDataModified(let path, let itemType, _, _):
             if shouldMonitorFile(path: path, itemType: itemType) {
-                await onEvent(.modified(URL(fileURLWithPath: path)))
+                await onEvent(.modified(fileURL(path)))
             }
 
         case .itemRemoved(let path, let itemType, _, _):
             if shouldMonitorFile(path: path, itemType: itemType) {
-                await onEvent(.deleted(URL(fileURLWithPath: path)))
+                await onEvent(.deleted(fileURL(path)))
             }
 
         case .itemRenamed(let path, let itemType, _, _):
             if shouldMonitorFile(path: path, itemType: itemType) {
                 // Note: FSEvents doesn't provide old path for renames
                 // We treat rename as modify for now
-                await onEvent(.modified(URL(fileURLWithPath: path)))
+                await onEvent(.modified(fileURL(path)))
             }
 
         default:

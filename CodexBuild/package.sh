@@ -30,6 +30,9 @@ test "$(readlink "$work/mount/Applications")" = /Applications
 test "$(plutil -extract CFBundleIdentifier raw "$contents/Info.plist")" = io.github.justtrys.ExcalidrawZCodex
 test -f "$contents/Resources/excalidraw-latest/index.html"
 cmp "$contents/Resources/WorksBridge.cjs" CodexBuild/WorksBridge.cjs
+for sheet in CodexBuild/Thumbnails/recipes-*.jpg; do
+    cmp "$sheet" "$contents/Resources/$(basename "$sheet")"
+done
 test -f "$work/mount/使用说明.txt"
 test "$(plutil -extract CFBundleShortVersionString raw "$contents/Info.plist")" = "$version"
 diff -r CodexBuild/Examples "$work/mount/风格样例"

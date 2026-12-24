@@ -10,7 +10,7 @@ subprocess.run(['codesign','--verify','--deep','--strict',source.parent],check=T
 testing = os.getenv('CODEX_CANVAS_TEST') == '1'
 build = Path('.build/native') / ('.build' if testing else 'production') / 'release'
 inputs = (build/'ExcalidrawZ.build/sources').read_text()
-if ('CanvasSmoke.swift' in inputs) != testing or 'CodexChatView.swift' not in inputs:
+if any((name in inputs) != testing for name in ('CanvasSmoke.swift', 'LinkedFolderSmoke.swift')) or 'CodexChatView.swift' not in inputs:
     raise SystemExit('Unexpected sources for this configuration. Run compile.sh first.')
 stage = Path('.build/test-dist' if testing else '.build/dist')
 stage.mkdir(parents=True,exist_ok=True)
@@ -25,6 +25,10 @@ app=dest/'Contents'
 res=app/'Resources'
 res.mkdir(parents=True)
 shutil.copy2('CodexBuild/WorksBridge.cjs',res/'WorksBridge.cjs')
+for palette in ('studio', 'lagoon', 'clay', 'monochrome'):
+    sheet = Path('CodexBuild/Thumbnails') / ('recipes-' + palette + '.jpg')
+    if sheet.exists(): shutil.copy2(sheet, res/sheet.name)
+    elif not testing: raise SystemExit('Missing gallery sheet: ' + sheet.name)
 (app/'MacOS').mkdir()
 (app/'Frameworks').mkdir()
 exe=app/'MacOS/ExcalidrawZ'
@@ -34,7 +38,7 @@ if not testing:
     # Remove debug records and local symbols, including linker object paths.
     subprocess.run(['/usr/bin/strip','-S','-x',exe],check=True)
     binary = exe.read_bytes()
-    if b'CanvasSmoke' in binary or b'CodexChatView' not in binary or os.fsencode(Path.cwd()) in binary:
+    if b'CanvasSmoke' in binary or b'LinkedFolderSmoke' in binary or b'CodexChatView' not in binary or os.fsencode(Path.cwd()) in binary:
         raise SystemExit('Unexpected test code or local build paths in production executable')
 msal=app/'Frameworks/MSAL.framework'
 shutil.copytree(build/'MSAL.framework',msal,symlinks=True)
@@ -78,7 +82,15 @@ matches = [p for p in assets.glob('index-*.js') if barrier in p.read_text()]
 if len(matches) != 1 or matches[0].read_text().count(barrier) != 1:
     raise SystemExit('Unexpected editor version. Check the 2.5.1 scene-loading barrier.')
 asset = matches[0]
-asset.write_text(asset.read_text().replace(barrier,guarded))
+# Forward only changed selection IDs when the main editor opts in. Preserve
+# the original full-element dispatch in other clients (screen annotation).
+selection = 'h?m.sendMessage({event:"didSelectElements",data:n}):m.sendMessage({event:"didUnselectAllElements"})'
+editor = asset.read_text().replace(barrier,guarded)
+if editor.count(selection) != 1:
+    raise SystemExit('Unexpected editor version. Check the selection overlay bridge.')
+asset.write_text(editor.replace(selection,
+    'this.ownerWindow.__ezNotifySelectedIDs?this.ownerWindow.__ezNotifySelectedIDs(m,n):(' + selection + ')'))
+shutil.copy2('ExcalidrawZ/Resources/overwrite_console.js', res/'overwrite_console.js')
 
 shutil.copy2('LICENSE',res/'ExcalidrawZ-LICENSE.txt')
 notices = res/'Licenses'
@@ -95,7 +107,7 @@ for key in list(info):
         del info[key]
 for item in info['CFBundleDocumentTypes']: item['LSHandlerRank']='Alternate'
 info.update(CFBundleExecutable='ExcalidrawZ',CFBundleIdentifier='io.github.justtrys.ExcalidrawZCodex',
-            CFBundleShortVersionString='2.7.0',CFBundleVersion='121.0',CFBundleName=name,
+            CFBundleShortVersionString='2.7.1',CFBundleVersion='122.0',CFBundleName=name,
             CFBundleDisplayName=name,CFBundleDevelopmentRegion='en',CFBundlePackageType='APPL',
             CFBundleIconFile=installed['CFBundleIconFile'],NSHighResolutionCapable=True,LSMinimumSystemVersion='15.0',
             NSPrincipalClass='NSApplication',NSHumanReadableCopyright='ExcalidrawZ © Chocoford · Codex community build')

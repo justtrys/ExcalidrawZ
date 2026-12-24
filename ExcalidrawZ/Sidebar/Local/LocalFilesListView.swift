@@ -53,34 +53,30 @@ struct LocalFilesListView: View {
 }
 
 struct LocalFilesListContentView: View {
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.alertToast) private var alertToast
-    @Environment(\.containerHorizontalSizeClass) private var horizontalSizeClass
-    
-    @EnvironmentObject private var fileState: FileState
-    @EnvironmentObject private var localFolderState: LocalFolderState
-    @EnvironmentObject private var sidebarDragState: ItemDragState
-    
     var folder: LocalFolder
     var sortField: ExcalidrawFileSortField
-    
-    @State private var isBeingDropped: Bool = false
-    
+
     var body: some View {
-        LocalFilesProvider(folder: folder, sortField: sortField) { files, updateFlags in
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(files, id: \.self) { file in
-                    LocalFileRowView(
-                        file: file,
-                        updateFlag: updateFlags[file],
-                        files: files,
-                        fileState: fileState
-                    )
-                    .id(SidebarActiveFileScrollTarget.localFile(file))
-                }
-            }
-            .animation(.default, value: files)
-            .modifier(LocalFolderDropModifier(folder: folder) {.below($0)})
+        LocalFilesProvider(folder: folder, sortField: sortField) { files, flags in
+            LocalFileRows(folder: folder, files: files, updateFlags: flags)
         }
+    }
+}
+
+struct LocalFileRows: View {
+    @EnvironmentObject private var fileState: FileState
+    let folder: LocalFolder
+    let files: [URL]
+    let updateFlags: [URL: Date]
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(files, id: \.self) { file in
+                LocalFileRowView(file: file, updateFlag: updateFlags[file], files: files, fileState: fileState)
+                    .id(SidebarActiveFileScrollTarget.localFile(file))
+            }
+        }
+        .animation(.default, value: files)
+        .modifier(LocalFolderDropModifier(folder: folder) { .below($0) })
     }
 }

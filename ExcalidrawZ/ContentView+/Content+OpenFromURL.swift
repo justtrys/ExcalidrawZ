@@ -188,36 +188,25 @@ struct OpenFromURLModifier: ViewModifier {
     
     private func onOpenLocalFile(_ url: URL) {
         guard let utType = UTType(filenameExtension: url.pathExtension) else { return }
-        var targetURL = url
-        
-        // check if it is already in LocalFolder
-        let context = viewContext
-        var canAddToTemp = true
-        do {
-            let folder: LocalFolder? = try context.performAndWait {
-                let folderFetchRequest = NSFetchRequest<LocalFolder>(entityName: "LocalFolder")
-                folderFetchRequest.predicate = NSPredicate(format: "filePath == %@", url.deletingLastPathComponent().filePath)
-                return try context.fetch(folderFetchRequest).first
-            }
-            if let folder {
-                canAddToTemp = false
-                Task {
-                    await MainActor.run {
-                        fileState.currentActiveGroup = .localFolder(folder)
-                        fileState.expandToGroup(folder.objectID)
-                    }
-                    try? await Task.sleep(nanoseconds: UInt64(1e+9 * 0.1))
-                    await MainActor.run {
-                        fileState.setActiveFile(.localFile(url))
-                    }
+        Task { @MainActor in
+            do {
+                if let folderID = try await LinkedFolderReader.shared.navigationID(for: url),
+                   let folder = try viewContext.existingObject(with: folderID) as? LocalFolder,
+                   folder.filePath == url.deletingLastPathComponent().standardizedFileURL.filePath {
+                    fileState.currentActiveGroup = .localFolder(folder)
+                    fileState.setActiveFile(.localFile(url))
+                    return
                 }
+            } catch {
+                alertToast(error)
             }
-            
-        } catch {
-            alertToast(error)
+            openUnlinkedFile(url, utType: utType)
         }
-        
-        guard canAddToTemp else { return }
+    }
+
+    private func openUnlinkedFile(_ url: URL, utType: UTType) {
+        let context = viewContext
+        var targetURL = url
         // handle images
         var imageSendToNewFile: (Data, UTType)? = nil
         

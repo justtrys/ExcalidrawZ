@@ -181,11 +181,26 @@ struct CodexCanvas {
         guard result as? Bool == true else { throw CodexIssue.problem("这组图形已被撤销、删除或替换。") }
     }
 
+    /// Routing, Core Text measurement and serialization can be expensive for
+    /// dense diagrams. Send a single string to WebKit instead of bridging
+    /// hundreds of nested dictionaries on the main actor.
+    private nonisolated static func shapeJSON(
+        _ draft: CodexDiagram, style: CodexStyle, palette: CodexPalette
+    ) async throws -> String {
+        try Task.checkCancellation()
+        let shapes = draft.skeletons(style: style, palette: palette)
+        let data = try JSONSerialization.data(withJSONObject: shapes, options: [.withoutEscapingSlashes])
+        return String(decoding: data, as: UTF8.self)
+    }
+
     func preview(_ draft: CodexDiagram, style: CodexStyle = .auto, palette: CodexPalette = .studio) async throws -> Preview {
+        let shapes = try await Self.shapeJSON(draft, style: style, palette: palette)
+        try Task.checkCancellation()
         let core = try editor()
         let data = try await core.webView.callAsyncJavaScript("""
             const h = window.excalidrawZHelper;
             if (h.currentFileId !== target) return null;
+            const shapes = JSON.parse(shapeJSON);
             for (const shape of shapes) if (shape.groupIds)
                 shape.groupIds = shape.groupIds.map(id => prefix+id);
             const elements = h.createElements(shapes, {regenerateIds:true});
@@ -240,9 +255,10 @@ struct CodexCanvas {
               viewBackgroundColor:"#ffffff", withBackground:true, exportScale:scale
             });
             return { png:exported.blobData, elements:JSON.stringify(elements) };
-            """, arguments: ["target":fileID,"shapes":draft.skeletons(style:style,palette:palette),"prefix":UUID().uuidString,
+            """, arguments: ["target":fileID,"shapeJSON":shapes,"prefix":UUID().uuidString,
                             "dense":(style == .auto ? draft.layout ?? .flow : style).isTriptych,
                             "scale":min(1.5, 6.0 / sqrt(Double(max(draft.nodes.count,1))))], contentWorld: .page)
+        try Task.checkCancellation()
         _ = try editor()
         guard let result = data as? [String:String], let encoded = result["png"],
               let bytes = Data(base64Encoded: encoded), let image = NSImage(data: bytes),

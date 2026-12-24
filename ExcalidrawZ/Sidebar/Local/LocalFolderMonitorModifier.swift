@@ -9,6 +9,7 @@ import SwiftUI
 import SwiftyAlert
 import ChocofordUI
 import CoreData
+import Combine
 import Logging
 
 /// ViewModifier that monitors all LocalFolders for file system and iCloud changes
@@ -37,9 +38,51 @@ struct LocalFolderMonitorModifier: ViewModifier {
     @State private var registeringFolders: Set<NSManagedObjectID> = []
     @State private var folderURLs: [NSManagedObjectID: URL] = [:]
 
+#if os(macOS)
+    @State private var window: NSWindow?
+    @State private var previousFolder: NSManagedObjectID?
+#endif
+
+    private struct RootCheck: Equatable {
+        let active: Bool
+        let roots: [NSManagedObjectID]
+    }
+
     func body(content: Content) -> some View {
+        let check = RootCheck(active: scenePhase == .active, roots: folders.map(\.objectID))
         content
             .environmentObject(localFolderState)
+            // Check only the grants, once per window. Listing is demand-driven
+            // by expanded groups, never by a key-window notification.
+            .task(id: check) {
+                guard check.active else { return }
+                for id in check.roots {
+                    guard !Task.isCancelled else { return }
+                    do {
+                        try await LinkedFolderReader.shared.resolveRoot(id)
+                    } catch {
+                        if !Task.isCancelled { alertToast(error) }
+                    }
+                }
+            }
+#if os(macOS)
+            .bindWindow($window)
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { event in
+                guard let window, event.object as? NSWindow === window else { return }
+                if case .localFolder(let folder) = fileState.currentActiveGroup {
+                    previousFolder = folder.objectID
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { event in
+                guard let window, event.object as? NSWindow === window else { return }
+                defer { previousFolder = nil }
+                if fileState.currentActiveGroup == nil, let previousFolder,
+                   let folder = try? viewContext.existingObject(with: previousFolder) as? LocalFolder,
+                   !folder.isDeleted {
+                    fileState.currentActiveGroup = .localFolder(folder)
+                }
+            }
+#endif
             .watch(value: folders) { newValue in
                 handleFoldersObservation(folders: newValue)
             }
@@ -51,6 +94,21 @@ struct LocalFolderMonitorModifier: ViewModifier {
                 NotificationCenter.default.publisher(for: .localFolderResolvedLocationDidChange)
             ) { notification in
                 handleResolvedLocationChange(notification)
+            }
+            .onReceive(localFolderState.itemCreatedPublisher.merge(
+                with: localFolderState.itemUpdatedPublisher, localFolderState.itemRenamedPublisher,
+                localFolderState.itemRemovedPublisher
+            )) { path in
+                LinkedDrawingIndex.shared.changed(path)
+            }
+            .onReceive(localFolderState.itemsMovedPublisher) { mapping in
+                for (source, target) in mapping {
+                    LinkedDrawingIndex.shared.changed(source.filePath)
+                    LinkedDrawingIndex.shared.changed(target.filePath)
+                }
+            }
+            .onReceive(localFolderState.refreshFilesPublisher) { _ in
+                LinkedDrawingIndex.shared.changed()
             }
             .onAppear {
                 startListeningToFileChanges()
@@ -187,9 +245,6 @@ struct LocalFolderMonitorModifier: ViewModifier {
                 logger.debug("File created: \(url.lastPathComponent)")
                 localFolderState.itemCreatedPublisher.send(path)
                 
-                // Refresh parent folder if it's a directory
-                refreshParentFolderIfNeeded(for: url)
-                
             case .modified(let url):
                 logger.debug("File modified: \(url.lastPathComponent)")
                 localFolderState.itemUpdatedPublisher.send(path)
@@ -202,9 +257,6 @@ struct LocalFolderMonitorModifier: ViewModifier {
             case .renamed(let oldURL, let newURL):
                 logger.debug("File renamed: \(oldURL.lastPathComponent) -> \(newURL.lastPathComponent)")
                 localFolderState.itemRenamedPublisher.send(newURL.filePath)
-                
-                // Refresh parent folder
-                refreshParentFolderIfNeeded(for: newURL)
                 
             case .statusChanged(let url, let status):
                 logger.debug("File status changed: \(url.lastPathComponent) - \(status)")
@@ -242,23 +294,4 @@ struct LocalFolderMonitorModifier: ViewModifier {
         fileState.resetSelections()
     }
     
-    @MainActor
-    private func refreshParentFolderIfNeeded(for url: URL) {
-        let parentURL = url.deletingLastPathComponent()
-        
-        // Find the LocalFolder that contains this file
-        for folder in folders {
-            guard let folderURL = folder.url else { continue }
-            
-            if parentURL.filePath.hasPrefix(folderURL.filePath) {
-                do {
-                    try folder.refreshChildren(context: viewContext)
-                } catch {
-                    logger.error("Failed to refresh folder children: \(error)")
-                    alertToast(error)
-                }
-                break
-            }
-        }
-    }
 }

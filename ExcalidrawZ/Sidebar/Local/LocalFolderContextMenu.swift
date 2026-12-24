@@ -10,10 +10,8 @@ import SwiftyAlert
 import CoreData
  
 struct LocalFolderMenuProvider: View {
-    @Environment(\.managedObjectContext) private var viewContext
     @Environment(\.alertToast) private var alertToast
     @EnvironmentObject private var fileState: FileState
-    @EnvironmentObject private var localFolderState: LocalFolderState
 
     struct Triggers {
         var onToggleRename: () -> Void
@@ -92,11 +90,7 @@ struct LocalFolderMenuProvider: View {
                         withIntermediateDirectories: false
                     )
                 }
-                try await MainActor.run {
-                    try folder.refreshChildren(context: viewContext)
-                    localFolderState.objectWillChange.send()
-                    localFolderState.refreshFilesPublisher.send()
-                }
+                try await LinkedFolderReader.shared.listing(folder.objectID, afterChange: true)
             } catch {
                 await MainActor.run {
                     alertToast(error)
@@ -106,35 +100,12 @@ struct LocalFolderMenuProvider: View {
     }
     
     private func removeObservation() {
-        let context = PersistenceController.shared.container.newBackgroundContext()
         let folderID = folder.objectID
-        Task.detached {
-            do {
-                try await context.perform {
-                    guard case let folder as LocalFolder = context.object(with: folderID) else { return }
-                    // also should delete the subfolders...
-                    var allSubfolders: [LocalFolder] = []
-                    var fetchIndex = -1
-                    var parent = folder
-                    while fetchIndex < allSubfolders.count {
-                        if fetchIndex > -1 {
-                            parent = allSubfolders[fetchIndex]
-                        }
-                        let fetchRequest = NSFetchRequest<LocalFolder>(entityName: "LocalFolder")
-                        fetchRequest.predicate = NSPredicate(format: "parent = %@", parent)
-                        try allSubfolders.append(contentsOf: context.fetch(fetchRequest))
-                        fetchIndex += 1
-                    }
-                    let batchDeletion = NSBatchDeleteRequest(objectIDs: allSubfolders.map{$0.objectID} + [folder.objectID])
-                    
-                    try context.executeAndMergeChanges(using: batchDeletion)
-                    try context.save()
-                }
-            } catch {
-                await alertToast(error)
-            }
+        Task {
+            do { try await LinkedFolderReader.shared.removeNavigationTree(folderID) }
+            catch { alertToast(error) }
         }
-        
+
         if case .localFolder(let localFoder) = fileState.currentActiveGroup, localFoder == folder {
             fileState.setActiveFile(nil)
             fileState.currentActiveGroup = nil
@@ -317,11 +288,8 @@ struct LocalFolderMenuItems: View {
                         try await folder.withSecurityScopedURL { scopedURL async throws in
                             _ = try await FileCoordinator.shared.coordinatedTrash(url: scopedURL)
                         }
-                        try await MainActor.run {
-                            try deleteLocalFolder(folder, context: viewContext)
-                            localFolderState.objectWillChange.send()
-                            localFolderState.refreshFilesPublisher.send()
-                        }
+                        try await LinkedFolderReader.shared.removeNavigationTree(folder.objectID)
+                        localFolderState.refreshFilesPublisher.send()
                     } catch {
                         await MainActor.run {
                             alertToast(error)

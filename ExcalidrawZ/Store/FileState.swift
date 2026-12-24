@@ -781,13 +781,9 @@ final class FileState: ObservableObject {
                             return
                         }
 
-                        let folder = try await context.perform {
-                            try LocalFolder.deepestFolder(
-                                containingLocalFileAt: url,
-                                in: context
-                            )
-                        }
-                        if let folder {
+                        let folderID = try await LinkedFolderReader.shared.navigationID(for: url)
+                        guard shouldApplyNavigationUpdate(fileID: activeFileID, generation: generation) else { return }
+                        if let folderID, let folder = try context.existingObject(with: folderID) as? LocalFolder {
                             setActiveGroupIfNeeded(.localFolder(folder))
                             expandToGroup(folder.objectID)
                         } else {

@@ -49,7 +49,46 @@ enum CanvasSmoke {
             try await waitFor(ticks:240) { state.excalidrawWebCoordinator?.documentSyncController.currentLoadedFileID == fixture.absoluteString }
             guard let core = state.excalidrawWebCoordinator else { return }
             note("loaded")
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent("folder-test").path) {
+                try await LinkedFolderSmoke.run(in: dir, note: note)
+                try await LinkedFolderSmoke.checkSidebar(layout: layout, note: note)
+                note("PASS done")
+                exit(0)
+            }
             let canvas = CodexCanvas(fileState:state,fileID:fixture.absoluteString)
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent("thumbnails").path) {
+                // Contact sheets use only built-in example diagrams. The ten
+                // rows follow CodexStyle.recipes, at 2x sidebar resolution.
+                for palette in CodexPalette.allCases {
+                    let styles = CodexStyle.recipes
+                    let w = 360, h = 180
+                    guard let sheet = CGContext(data: nil, width: w, height: h * styles.count,
+                        bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+                        throw CodexIssue.problem("thumbnail CGContext")
+                    }
+                    sheet.setFillColor(CGColor(gray: 1, alpha: 1))
+                    sheet.fill(CGRect(x: 0, y: 0, width: w, height: h * styles.count))
+                    sheet.interpolationQuality = .high
+                    for (row, style) in styles.enumerated() {
+                        let preview = try await canvas.preview(style.exampleDiagram, style: style, palette: palette)
+                        guard let image = preview.image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                            throw CodexIssue.problem("thumbnail CGImage")
+                        }
+                        let scale = min(CGFloat(w)/CGFloat(image.width), CGFloat(h)/CGFloat(image.height))
+                        let width = CGFloat(image.width)*scale, height = CGFloat(image.height)*scale
+                        let y = CGFloat(styles.count - 1 - row) * CGFloat(h)
+                        sheet.draw(image, in: CGRect(x: (CGFloat(w)-width)/2, y: y + (CGFloat(h)-height)/2,
+                                                     width: width, height: height))
+                    }
+                    let output = dir.appendingPathComponent("recipes-" + palette.rawValue + ".jpg")
+                    let bitmap = NSBitmapImageRep(cgImage: sheet.makeImage()!)
+                    try bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.92])!.write(to: output)
+                    note("PASS \(palette.rawValue) thumbnails")
+                }
+                note("PASS done")
+                exit(0)
+            }
             func elements() async throws -> [[String:Any]] {
                 try await core.webView.callAsyncJavaScript("return window.excalidrawZHelper.getElements()",arguments:[:],contentWorld:.page) as? [[String:Any]] ?? []
             }
@@ -154,12 +193,13 @@ enum CanvasSmoke {
                 note("PASS done")
                 exit(0)
             }
-            let mock = dir.appendingPathComponent("mock-codex")
+            let mock = UserDefaults.standard.string(forKey: "EZTestMock") ?? ""
             let liveCLI = FileManager.default.fileExists(atPath:dir.appendingPathComponent("live-cli").path)
             let connection = CodexConnection.shared
             let worksCLI = FileManager.default.fileExists(atPath:dir.appendingPathComponent("live-works").path)
             connection.backend = worksCLI ? .works : .codex
-            connection.changeExecutable((liveCLI || worksCLI) ? "" : mock.path)
+            try require(liveCLI || worksCLI || !mock.isEmpty, "runtime fixture configured")
+            connection.changeExecutable((liveCLI || worksCLI) ? "" : mock)
             try await waitFor(ticks:620) { !connection.loading }
             if let error = connection.error { throw CodexIssue.problem(error) }
             connection.select("")
@@ -173,7 +213,12 @@ enum CanvasSmoke {
             if model.efforts.contains("medium") { connection.chooseEffort("medium") }
             let cli = connection.runtime
             try require(cli.model == model.model,"model from runtime catalog selected in chat")
-            await CodexGallery.shared.load(canvas)
+            for palette in CodexPalette.allCases {
+                await CodexGallery.shared.loadThumbnails(palette)
+                try require(CodexGallery.shared.thumbnails[palette]?.count == CodexStyle.recipes.count,
+                            palette.rawValue + " bundled template thumbnails")
+            }
+            _ = try await CodexGallery.shared.render(.init(style: .platform, palette: .studio), canvas: canvas)
             try render("welcome")
             try render("narrow",260,670)
             try shot(CodexSettings(),"settings",576,534)
@@ -198,6 +243,22 @@ enum CanvasSmoke {
                         "routed labels move away from crossings and stay bound")
             let denseStamp = try await canvas.apply(densePreview,replacing:nil)
             try await Task.sleep(nanoseconds:520_000_000)
+            let dispatch = try await core.webView.callAsyncJavaScript("""
+                const sample = window.excalidrawZHelper.getElements();
+                const messages = [];
+                const helper = {currentFileId:"one",sendMessage:m => messages.push(m)};
+                for (let i=0; i<120; ++i) window.__ezNotifySelectedIDs(helper, sample);
+                helper.currentFileId = "two";
+                window.__ezNotifySelectedIDs(helper, sample);
+                window.__ezNotifySelectedIDs(helper, []);
+                window.__ezNotifySelectedIDs(helper, []);
+                return messages.length === 3 &&
+                    messages[0].data.length === sample.length &&
+                    messages[0].data.every((item, index) => Object.keys(item).length === 1 && item.id === sample[index].id) &&
+                    messages[1].event === "didSelectElements" && messages[2].event === "didUnselectAllElements";
+                """,arguments:[:],contentWorld:.page) as? Bool
+            try require(dispatch == true, "120 identical paints use one ID-only selection event, file change and clear preserved")
+            try require(!core.selectedElementIDs.isEmpty, "native inspector receives the real canvas selection")
             let grid = try await canvas.captureSelection()
             try require(grid.canReplace && grid.pixels != nil && grid.count > 120 &&
                         grid.context.utf8.count < 32_000 && dense.nodes.allSatisfy { grid.context.contains($0.label) },

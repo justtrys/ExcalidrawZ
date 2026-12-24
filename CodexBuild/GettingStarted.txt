@@ -1,9 +1,14 @@
-ExcalidrawZ Codex 2.7.0   ·   Apple Silicon   ·   macOS 15 或更高版本
+ExcalidrawZ Codex 2.7.1   ·   Apple Silicon   ·   macOS 15 或更高版本
 
 安装与升级
 先退出旧版 ExcalidrawZ Codex，再将本镜像里的 ExcalidrawZ Codex 拖到 Applications。
 升级时仅替换同名应用。这个版本沿用 Codex 版自己的本地资料库，和原版 ExcalidrawZ 分开。
 样例请先复制到可写目录再编辑。直接打开现有 .excalidraw 文件时，修改会保存回原文件。
+
+2.7.1 性能更新
+关联存储按展开层级加载。切回窗口时，无需扫描每个子文件夹，也无需重新关联目录。
+首页和搜索会在后台建立索引。首次访问大型目录时，最近文件可能稍后出现。
+AI 欢迎页直接加载内置样例缩略图，打开样例后再生成可编辑预览。
 
 模型与运行时
 点击画布右侧的星光按钮，再点侧栏齿轮，或打开「设置 → AI → 聊天运行时」。

@@ -38,8 +38,6 @@ struct LocalFoldersListView: View {
 struct LocalFoldersListContent: View {
     @AppStorage("ShowLocalFolderEmptyPlaceholder") private var showLocalFolderEmptyPlaceholder = true
 
-    @Environment(\.managedObjectContext) private var viewContext
-    @Environment(\.alertToast) private var alertToast
     @EnvironmentObject private var fileState: FileState
 
     let folders: FetchedResults<LocalFolder>
@@ -78,18 +76,9 @@ struct LocalFoldersListContent: View {
             }
         }
         .animation(.smooth, value: showLocalFolderEmptyPlaceholder)
-        .onAppear {
-            for folder in folders {
-                do {
-                    try folder.refreshChildren(context: viewContext)
-                } catch {
-                    alertToast(error)
-                }
-            }
 #if DEBUG
-            showLocalFolderEmptyPlaceholder = true
+        .onAppear { showLocalFolderEmptyPlaceholder = true }
 #endif
-        }
     }
 
     private func handleSelectedFolderDeletion(_ folder: LocalFolder) {

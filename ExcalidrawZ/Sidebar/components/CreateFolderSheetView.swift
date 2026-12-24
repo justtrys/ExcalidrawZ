@@ -16,7 +16,6 @@ struct CreateFolderModifier: ViewModifier {
     @Environment(\.containerHorizontalSizeClass) private var containerHorizontalSizeClass
     @Environment(\.alertToast) private var alertToast
     @EnvironmentObject var fileState: FileState
-    @EnvironmentObject private var localFolderState: LocalFolderState
     
 
     @Binding var isPresented: Bool
@@ -63,7 +62,6 @@ struct CreateFolderModifier: ViewModifier {
             createType: .localFolder
         ) { name in
             do {
-                let context = viewContext
                 guard let parentFolder,
                       let url = parentFolder.url else {
                     struct URLNotFoundError: Error {}
@@ -86,9 +84,11 @@ struct CreateFolderModifier: ViewModifier {
                     )
                 }
                 
-                try parentFolder.refreshChildren(context: context)
-                localFolderState.objectWillChange.send()
-                localFolderState.refreshFilesPublisher.send()
+                let id = parentFolder.objectID
+                Task {
+                    do { try await LinkedFolderReader.shared.listing(id, afterChange: true) }
+                    catch { alertToast(error) }
+                }
             } catch {
                 alertToast(error)
             }

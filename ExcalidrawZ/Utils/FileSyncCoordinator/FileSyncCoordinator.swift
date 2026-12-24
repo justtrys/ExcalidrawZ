@@ -41,8 +41,9 @@ actor FileSyncCoordinator {
     /// File coordinator for safe file operations
     private let fileCoordinator = FileCoordinator.shared
 
-    /// AsyncStream continuation for file change events
-    private var eventContinuation: AsyncStream<FSChangeEvent>.Continuation?
+    /// One system watcher per root, one subscription per window.
+    private var starting: [URL: Task<Void, Error>] = [:]
+    private var listeners: [UUID: AsyncStream<FSChangeEvent>.Continuation] = [:]
 
     // MARK: - Initialization
 
@@ -62,21 +63,14 @@ actor FileSyncCoordinator {
         options: FolderSyncOptions,
         securityScopeBookmarkData: Data? = nil
     ) async throws {
-        // Validate URL
-        guard url.isFileURL else {
-            throw FolderError.invalidFolder
-        }
-        
+        guard url.isFileURL else { throw FolderError.invalidFolder }
+        if let work = starting[url] { return try await work.value }
+        guard folderMonitors[url] == nil else { return }
+
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.filePath, isDirectory: &isDirectory),
               isDirectory.boolValue else {
             throw FolderError.folderNotFound
-        }
-        
-        // Check if already monitoring
-        guard folderMonitors[url] == nil else {
-            logger.warning("Folder already being monitored: \(url.filePath)")
-            throw FolderError.alreadyMonitoring
         }
         
         // Create and start monitor
@@ -89,29 +83,31 @@ actor FileSyncCoordinator {
             }
         )
         
+        let work = Task { try await monitor.start() }
+        starting[url] = work
+        defer { if starting[url] == work { starting[url] = nil } }
         do {
-            try await monitor.start()
+            try await work.value
+            // A link can disappear while its watcher is being installed.
+            guard starting[url] == work else {
+                await monitor.stop()
+                return
+            }
             folderMonitors[url] = monitor
         } catch {
             await monitor.stop()
             throw error
         }
-        
+
         logger.info("Successfully started monitoring folder: \(url.filePath)")
     }
     
     /// Remove a folder from monitoring
     /// - Parameter url: The folder URL to stop monitoring
     func removeFolder(at url: URL) async {
-        guard let monitor = folderMonitors[url] else {
-            logger.warning("Attempted to remove folder that wasn't being monitored: \(url.lastPathComponent)")
-            return
-        }
-
-        logger.info("Removing folder from monitoring: \(url.lastPathComponent)")
-
+        starting[url] = nil
+        guard let monitor = folderMonitors.removeValue(forKey: url) else { return }
         await monitor.stop()
-        folderMonitors.removeValue(forKey: url)
 
         logger.info("Successfully stopped monitoring folder: \(url.lastPathComponent)")
     }
@@ -120,11 +116,10 @@ actor FileSyncCoordinator {
     func removeAllFolders() async {
         logger.info("Removing all folders from monitoring")
 
-        for (_, monitor) in folderMonitors {
-            await monitor.stop()
-        }
-
+        let monitors = folderMonitors
+        starting.removeAll()
         folderMonitors.removeAll()
+        for monitor in monitors.values { await monitor.stop() }
 
         logger.info("All folders removed from monitoring")
     }
@@ -144,7 +139,7 @@ actor FileSyncCoordinator {
         }
 
         // Emit status change event
-        eventContinuation?.yield(.statusChanged(url: fileURL, status: status))
+        publish(.statusChanged(url: fileURL, status: status))
     }
 
 #if os(iOS)
@@ -205,19 +200,21 @@ actor FileSyncCoordinator {
     /// ```
     /// - Returns: AsyncStream of FSChangeEvent
     var fileChangesStream: AsyncStream<FSChangeEvent> {
-        AsyncStream { continuation in
-            self.eventContinuation = continuation
-
+        let id = UUID()
+        return AsyncStream { continuation in
+            listeners[id] = continuation
             continuation.onTermination = { @Sendable [weak self] _ in
-                Task {
-                    await self?.clearEventContinuation()
-                }
+                Task { await self?.removeListener(id) }
             }
         }
     }
 
-    private func clearEventContinuation() {
-        eventContinuation = nil
+    private func removeListener(_ id: UUID) {
+        listeners[id] = nil
+    }
+
+    private func publish(_ event: FSChangeEvent) {
+        for listener in listeners.values { listener.yield(event) }
     }
 
     // MARK: - File Operations
@@ -291,19 +288,19 @@ actor FileSyncCoordinator {
         switch event {
             case .created(let url):
                 logger.debug("File created: \(url.lastPathComponent)")
-                eventContinuation?.yield(.created(url))
+                publish(.created(url))
 
             case .modified(let url):
                 logger.debug("File modified: \(url.lastPathComponent)")
-                eventContinuation?.yield(.modified(url))
+                publish(.modified(url))
 
             case .deleted(let url):
                 logger.debug("File deleted: \(url.lastPathComponent)")
-                eventContinuation?.yield(.deleted(url))
+                publish(.deleted(url))
 
             case .renamed(let oldURL, let newURL):
                 logger.debug("File renamed: \(oldURL.lastPathComponent) -> \(newURL.lastPathComponent)")
-                eventContinuation?.yield(.renamed(old: oldURL, new: newURL))
+                publish(.renamed(old: oldURL, new: newURL))
         }
     }
 }

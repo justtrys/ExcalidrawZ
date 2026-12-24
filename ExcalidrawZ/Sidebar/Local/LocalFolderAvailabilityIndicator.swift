@@ -18,6 +18,7 @@ struct LocalFolderAvailabilityIndicator: View {
     let folder: LocalFolder
 
     @State private var status: ICloudFileStatus?
+    @State private var checkedPath: String?
 
     var body: some View {
         ZStack {
@@ -51,6 +52,9 @@ struct LocalFolderAvailabilityIndicator: View {
     }
 
     private func monitorAvailability() async {
+        guard scenePhase == .active, !folder.isDeleted else { return }
+        if status == .local, checkedPath == folder.filePath { return }
+        let path = folder.filePath
         var wasWaitingForDownload = false
 
         for _ in 0..<40 where !Task.isCancelled {
@@ -64,6 +68,8 @@ struct LocalFolderAvailabilityIndicator: View {
                     return checkedStatus
                 }
 
+                guard !Task.isCancelled else { return }
+                checkedPath = path
                 status = nextStatus
                 if nextStatus.isInProgress {
                     wasWaitingForDownload = true

@@ -107,7 +107,7 @@ struct CodexChatView: View {
 
     private var chat: some View {
         VStack(spacing:0) {
-            if session.messages.isEmpty { CodexWelcome(canvas:canvas) { recipe = $0 } }
+            if session.messages.isEmpty { CodexWelcome { recipe = $0 } }
             else { conversation }
             if let error = connection.error {
                 HStack {

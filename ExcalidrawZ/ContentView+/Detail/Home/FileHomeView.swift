@@ -415,7 +415,7 @@ struct FileHomeView<HomeGroup: ExcalidrawGroup>: View {
                             }
                         }(),
                         name: group.name ?? String(localizable: .generalUntitled),
-                        itemsCount: group.filesCount + group.subgroupsCount,
+                        itemsCount: group is LocalFolder ? 0 : group.filesCount + group.subgroupsCount,
                         localFolder: group as? LocalFolder
                     )
                     .modifier(FileHomeGroupContextMenuModifier(group: group))

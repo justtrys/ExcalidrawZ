@@ -1,5 +1,7 @@
 const originalConsole = console;
-const methods = ['log', 'debug', 'info', 'warn', 'error'];
+// Native logging only consumes warnings and errors. Leave all other
+// methods on WebKit's console without serializing them across processes.
+const methods = ['warn', 'error'];
 const maxConsoleArgLength = 500;
 const maxConsoleObjectKeys = 12;
 

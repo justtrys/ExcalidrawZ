@@ -189,12 +189,17 @@ struct RecentlyFilesProvider: View {
     )
     private var files: FetchedResults<File>
     
-    @FetchRequest(
-        sortDescriptors: [],
-        animation: .default
-    )
+    @FetchRequest(sortDescriptors: [], predicate: NSPredicate(format: "parent == nil"))
     private var localFolders: FetchedResults<LocalFolder>
-    
+    @ObservedObject private var index = LinkedDrawingIndex.shared
+    @State private var localRecents: [LinkedDrawingIndex.Entry] = []
+
+    private struct LocalKey: Equatable {
+        let roots: LinkedDrawingIndex.Roots
+        let revision: Int
+        let active: Bool
+    }
+
     @FetchRequest(
         sortDescriptors: [
             .init(keyPath: \CollaborationFile.visitedAt, ascending: false),
@@ -263,9 +268,20 @@ struct RecentlyFilesProvider: View {
     }
     
     var body: some View {
+        let key = LocalKey(
+            roots: Dictionary(uniqueKeysWithValues: localFolders.map { ($0.objectID, $0.filePath ?? "") }),
+            revision: index.revision, active: scenePhase == .active
+        )
         content(recentlyFiles)
-            .onHover { isHovered in
-                if isHovered { getRecentlyFiles() }
+            .task(id: key) {
+                guard key.active else { return }
+                let snapshot = await index.snapshot(for: key.roots)
+                guard !Task.isCancelled else { return }
+                let next = Array(snapshot.entries.prefix(20))
+                if next != localRecents {
+                    localRecents = next
+                    getRecentlyFiles()
+                }
             }
             .watch(value: filesRefreshKey) { _ in
                 getRecentlyFiles()
@@ -288,12 +304,6 @@ struct RecentlyFilesProvider: View {
             .onReceive(localFolderState.itemRemovedPublisher) { path in
                 handleLocalFileRemoved(path: path)
             }
-            .onReceive(localFolderState.itemRenamedPublisher) { _ in
-                getRecentlyFiles()
-            }
-            .onReceive(localFolderState.refreshFilesPublisher) { _ in
-                getRecentlyFiles()
-            }
             .onAppear {
                 getRecentlyFiles()
                 prioritizeCloudStorageRecents()
@@ -307,6 +317,7 @@ struct RecentlyFilesProvider: View {
             return url.standardizedFileURL.path != standardizedPath
         }
         guard nextFiles.count != recentlyFiles.count else { return }
+        localRecents.removeAll { $0.url.standardizedFileURL.path == standardizedPath }
         recentlyFiles = nextFiles
         lastRecentlyFilesKey = nextFiles.map(presentationKey)
     }
@@ -323,26 +334,11 @@ struct RecentlyFilesProvider: View {
             allDatedFiles[.file(file)] = file.visitedAt ?? file.updatedAt ?? file.createdAt ?? .distantPast
         }
         
-        // Local files
-        for folder in localFolders {
-            do {
-                let filesAndModificationDates: [(URL, Date)] = try folder.getFiles(
-                    deep: true,
-                    properties: [.contentModificationDateKey, .creationDateKey]
-                ) { url in
-                    let modifiedDate = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast
-                    let creationDate = try url.resourceValues(forKeys: [.creationDateKey]).creationDate ?? .distantPast
-                    return (url, max(modifiedDate, creationDate))
-                }
-                
-                filesAndModificationDates.forEach { (url, date) in
-                    allDatedFiles[.localFile(url)] = date
-                }
-            } catch {
-                
-            }
+        // The top 20 local entries suffice for a merged top 20.
+        for entry in localRecents {
+            allDatedFiles[.localFile(entry.url)] = entry.date
         }
-        
+
         // Collaboration files
         collaborationFiles.forEach { file in
             allDatedFiles[.collaborationFile(file)] = file.visitedAt ?? file.updatedAt ?? file.createdAt ?? .distantPast
@@ -386,7 +382,12 @@ struct RecentlyFilesProvider: View {
     private func presentationKey(
         for file: FileState.ActiveFile
     ) -> RecentlyFilePresentationKey {
-        RecentlyFilePresentationKey(
+        if case .localFile(let url) = file {
+            return RecentlyFilePresentationKey(
+                id: file.id, name: url.lastPathComponent, updatedAt: localRecents.first { $0.url == url }?.date
+            )
+        }
+        return RecentlyFilePresentationKey(
             id: file.id,
             name: file.name,
             updatedAt: file.updatedAt

@@ -44,7 +44,9 @@ class ExcalidrawCore: NSObject, ObservableObject {
     @Published var isDocumentLoaded = false
     @Published var isCollabEnabled = false
     @Published private(set) var isLoading: Bool = false
-    @Published private(set) var cameraState = CameraState()
+    // This is a synchronous fallback for viewport queries, not view state.
+    // Publishing it invalidates the entire toolbar on every scroll frame.
+    private(set) var cameraState = CameraState()
     @Published private(set) var selectedElementIDs: [String] = []
     @Published private(set) var contentChangeToken = 0
 
@@ -109,6 +111,28 @@ class ExcalidrawCore: NSObject, ObservableObject {
         
         let userContentController = WKUserContentController()
         userContentController.add(self, name: "excalidrawZ")
+#if CODEX_DESKTOP
+        // The editor paints the selection overlay even when only geometry
+        // changes. The main canvas needs identity only. Screen annotation has
+        // a separate web view which still receives its full element payloads.
+        userContentController.addUserScript(WKUserScript(source: """
+            (() => {
+                let previous, owner, file;
+                window.__ezNotifySelectedIDs = (helper, elements) => {
+                    if (owner === helper && file === helper.currentFileId &&
+                        previous?.length === elements.length &&
+                        elements.every((e, i) => e.id === previous[i])) return;
+                    const ids = elements.map(e => e.id);
+                    helper.sendMessage(ids.length
+                        ? {event: "didSelectElements", data: ids.map(id => ({id}))}
+                        : {event: "didUnselectAllElements"});
+                    previous = ids;
+                    owner = helper;
+                    file = helper.currentFileId;
+                };
+            })();
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+#endif
         
         do {
             let consoleHandlerScript = try WKUserScript(
@@ -221,11 +245,12 @@ extension ExcalidrawCore {
     }
 
     func updateSelectedElementIDs(_ ids: [String]) {
+        guard selectedElementIDs != ids else { return }
         selectedElementIDs = ids
     }
 
     func clearSelectedElementIDs() {
-        selectedElementIDs = []
+        updateSelectedElementIDs([])
     }
 
     func updateAICameraSession(_ session: AICameraSessionInfo) {

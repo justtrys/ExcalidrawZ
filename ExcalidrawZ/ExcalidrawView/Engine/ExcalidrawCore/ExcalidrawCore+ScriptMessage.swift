@@ -30,15 +30,49 @@ extension ExcalidrawCore: WKScriptMessageHandler {
             return
         }
 
-        do {
-            let sanitization = sanitizeScriptMessageBody(message.body)
-#if DEBUG
-            if !sanitization.nonFiniteNumberPaths.isEmpty {
-                logger.warning("[WKScriptMessageHandler] Replaced non-finite numbers in \(scriptMessageEventName(message.body)): \(sanitization.nonFiniteNumberPaths.prefix(12).joined(separator: ", "))")
+        let body = message.body
+        guard let payload = body as? [String: Any], let event = payload["event"] as? String else { return }
+        // Avoid a second graph walk and a JSON round trip for the events
+        // delivered at interaction frequency. Unrecognized payloads still
+        // go through the normal decoder and its non-finite-number fallback.
+        switch event {
+        case "onElementsChanged", "log":
+            return
+        case "didSelectElements":
+            if let items = payload["data"] as? [[String: Any]] {
+                let ids = items.compactMap { $0["id"] as? String }
+                if ids.count == items.count {
+                    DispatchQueue.main.async { self.updateSelectedElementIDs(ids) }
+                    return
+                }
             }
+        case "didUnselectAllElements":
+            DispatchQueue.main.async { self.clearSelectedElementIDs() }
+            return
+        case "onCameraChanged":
+            if let values = payload["data"] as? [String: Double],
+               let x = values["scrollX"], let y = values["scrollY"], let zoom = values["zoom"],
+               x.isFinite, y.isFinite, zoom.isFinite {
+                updateCameraState(CameraState(scrollX: x, scrollY: y, zoom: zoom))
+                return
+            }
+        default:
+            if ExcalidrawZMessage.legacyNoopEventNames.contains(event) { return }
+        }
+
+        do {
+            let data: Data
+            if let encoded = try? JSONSerialization.data(withJSONObject: body) {
+                data = encoded
+            } else {
+                let sanitization = sanitizeScriptMessageBody(body)
+#if DEBUG
+                if !sanitization.nonFiniteNumberPaths.isEmpty {
+                    logger.warning("[WKScriptMessageHandler] Replaced non-finite numbers in \(event): \(sanitization.nonFiniteNumberPaths.prefix(12).joined(separator: ", "))")
+                }
 #endif
-            let sanitizedBody = sanitization.value
-            let data = try JSONSerialization.data(withJSONObject: sanitizedBody)
+                data = try JSONSerialization.data(withJSONObject: sanitization.value)
+            }
             let message = try JSONDecoder().decode(ExcalidrawZMessage.self, from: data)
             
             switch message {
@@ -215,7 +249,7 @@ extension ExcalidrawCore: WKScriptMessageHandler {
                     break
             }
         } catch {
-            self.logger.error("[WKScriptMessageHandler] Decode received message failed. Raw data:\n\(String(describing: message.body))")
+            self.logger.error("[WKScriptMessageHandler] Failed to decode \(event): \(error.localizedDescription)")
             self.publishError(error)
         }
     }
@@ -255,14 +289,6 @@ extension ExcalidrawCore: WKScriptMessageHandler {
 
     private func sanitizeScriptMessageBody(_ value: Any) -> SanitizedScriptMessageBody {
         sanitizeScriptMessageValue(value, path: "$")
-    }
-
-    private func scriptMessageEventName(_ value: Any) -> String {
-        guard let dictionary = value as? [String: Any],
-              let event = dictionary["event"] as? String else {
-            return "unknown event"
-        }
-        return event
     }
 
     private func sanitizeScriptMessageValue(_ value: Any, path: String) -> SanitizedScriptMessageBody {
@@ -656,7 +682,7 @@ extension ExcalidrawCore {
             case eventType = "event"
         }
 
-        private static let legacyNoopEventNames: Set<String> = [
+        fileprivate static let legacyNoopEventNames: Set<String> = [
             "blobData",
             "getAllMedias",
             "getElementsBlob",
@@ -1263,7 +1289,8 @@ extension ExcalidrawCore {
     
     struct DidSelectElementsMessage: AnyExcalidrawZMessage {
         var event: String
-        var data: [ExcalidrawElement]
+        struct Selection: Codable { let id: String }
+        var data: [Selection]
     }
 
     struct ElementsChangedMessage: AnyExcalidrawZMessage {
@@ -1508,4 +1535,3 @@ extension ExcalidrawFile {
         return try JSONDecoder().decode(type, from: data)
     }
 }
- 
