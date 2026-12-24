@@ -2,6 +2,7 @@
 import SwiftUI
 import WebKit
 import CoreData
+import Combine
 
 @MainActor
 enum CanvasSmoke {
@@ -56,6 +57,12 @@ enum CanvasSmoke {
                 exit(0)
             }
             let canvas = CodexCanvas(fileState:state,fileID:fixture.absoluteString)
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent("bridge-test").path) {
+                layout.isInspectorPresented = false
+                try await exerciseBridge(core: core, canvas: canvas, note: note)
+                note("PASS done")
+                exit(0)
+            }
             if FileManager.default.fileExists(atPath: dir.appendingPathComponent("thumbnails").path) {
                 // Contact sheets use only built-in example diagrams. The ten
                 // rows follow CodexStyle.recipes, at 2x sidebar resolution.
@@ -522,5 +529,91 @@ enum CanvasSmoke {
             note("PASS done")
         } catch { note("FAIL "+String(describing:error)+" "+error.localizedDescription) }
         exit(log.contains("PASS done") ? 0 : 1)
+    }
+
+    /// Exercise the real WebKit message handler without depending on display
+    /// refresh rate. Check event counts and final state, never a timing budget.
+    private static func exerciseBridge(core: ExcalidrawCore, canvas: CodexCanvas,
+                                       note: (String) -> Void) async throws {
+        let draft = try await canvas.preview(CodexStyle.platform.exampleDiagram, style: .platform)
+        _ = try await canvas.apply(draft, replacing: nil)
+        try await Task.sleep(nanoseconds: 1_300_000_000)
+        core.webView.window?.orderOut(nil)
+        try await Task.sleep(nanoseconds: 800_000_000)
+
+        func cpuTime() -> Double {
+            var time = timespec()
+            clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &time)
+            return Double(time.tv_sec) + Double(time.tv_nsec) / 1e9
+        }
+
+        var changes = 0
+        var selections = 0
+        let viewObserver = core.objectWillChange.sink { _ in changes += 1 }
+        let selectionObserver = core.$selectedElementIDs.dropFirst().sink { _ in selections += 1 }
+        defer {
+            selectionObserver.cancel()
+            viewObserver.cancel()
+        }
+
+        guard let ids = try await core.webView.callAsyncJavaScript("""
+            const items = window.excalidrawZHelper.getElements().filter(e => !e.isDeleted);
+            window.qaItems = items;
+            window.qaBridge = {
+                currentFileId: "benchmark", sends: 0,
+                sendMessage(message) {
+                    if (message.event === "didSelectElements") ++this.sends;
+                    window.webkit.messageHandlers.excalidrawZ.postMessage(message);
+                }
+            };
+            return items.map(e => e.id);
+            """, arguments: [:], contentWorld: .page) as? [String], ids.count > 120 else {
+            throw CodexIssue.problem("Missing dense bridge fixture")
+        }
+
+        for trial in 0...3 {
+            let count = trial == 0 ? 4 : 120
+            let base = 29000 + 1000 * trial
+            let lastX = Double(base + count - 1)
+            _ = try await core.webView.callAsyncJavaScript("""
+                window.qaBridge.sends = 0;
+                window.__ezNotifySelectedIDs(window.qaBridge, []);
+                return true;
+                """, arguments: [:], contentWorld: .page)
+            try await Task.sleep(nanoseconds: 300_000_000)
+            guard core.selectedElementIDs.isEmpty else { throw CodexIssue.problem("Selection clear failed") }
+
+            changes = 0
+            selections = 0
+            let start = ProcessInfo.processInfo.systemUptime
+            let before = cpuTime()
+            let sent = try await core.webView.callAsyncJavaScript("""
+                const helper = window.qaBridge;
+                for (let i = 0; i < count; ++i) {
+                    window.__ezNotifySelectedIDs(helper, window.qaItems);
+                    helper.sendMessage({event: "onCameraChanged",
+                        data: {scrollX: base + i, scrollY: 300 - i, zoom: 1.2}});
+                }
+                return helper.sends;
+                """, arguments: ["count": count, "base": base], contentWorld: .page) as? Int
+            while (core.cameraState.scrollX != lastX || core.selectedElementIDs.count != ids.count)
+                    && ProcessInfo.processInfo.systemUptime - start < 10 {
+                try await Task.sleep(nanoseconds: 2_000_000)
+            }
+            let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
+            let cpu = (cpuTime() - before) * 1000
+            note(String(format: "PERF bridge trial %d items=%d events=%d sends=%d selections=%d changes=%d wall=%.2fms cpu=%.2fms",
+                        trial, ids.count, count, sent ?? -1, selections, changes, elapsed, cpu))
+            guard core.selectedElementIDs == ids, core.cameraState.scrollX == lastX,
+                  core.cameraState.scrollY == Double(301 - count), core.cameraState.zoom == 1.2 else {
+                throw CodexIssue.problem("Bridge lost selection IDs or the final viewport")
+            }
+            // Allow unrelated changes in the test window, but a camera move
+            // must never invalidate the entire view for each input event.
+            guard sent == 1, selections == 1, trial == 0 || changes < count else {
+                throw CodexIssue.problem("Duplicate selection or per-frame view notifications")
+            }
+        }
+        note("PASS one selection update and final viewport across repeated WebKit events")
     }
 }

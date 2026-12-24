@@ -7,11 +7,12 @@ swiftc -parse-as-library -DCODEX_DESKTOP -module-cache-path .build/clang \
   ExcalidrawZ/SidebarTrailing/CodexChat/{CodexDiagram,CodexRuntime,WorksRuntime,CodexStyle,CodexModels,CodexLayout,CodexTriptych,CodexGlyph,CodexRouter,CodexPalette,CodexExamples,CodexImage,CodexConnection}.swift \
   CodexBuild/Tests/RuntimeTests.swift -o .build/runtime-tests
 .build/runtime-tests
-if [[ "${1:-}" != "--canvas" && "${1:-}" != "--folders" && "${1:-}" != "--thumbnails" ]]; then exit 0; fi
+if [[ "${1:-}" != "--canvas" && "${1:-}" != "--folders" && "${1:-}" != "--bridge" && "${1:-}" != "--thumbnails" ]]; then exit 0; fi
 if [[ -e .build/QA ]]; then mv .build/QA "$(mktemp -d .build/previous-XXXXXX)/QA"; fi
 mkdir -p .build/QA
 cp ExcalidrawZ/Resources/template.excalidraw '.build/QA/Codex Flow.excalidraw'
 passes=(generate reopen)
+if [[ "$1" == "--bridge" ]]; then touch .build/QA/bridge-test; passes=(bridge); fi
 if [[ "$1" == "--folders" ]]; then touch .build/QA/folder-test; passes=(folders); fi
 if [[ "$1" == "--thumbnails" ]]; then touch .build/QA/thumbnails; passes=(thumbnails); fi
 mock=""
