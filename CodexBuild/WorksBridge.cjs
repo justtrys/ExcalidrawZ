@@ -123,11 +123,17 @@ async function generate(ctx, options, menu, load) {
       for (const attachment of refs) content.push({ type:'image', attachment })
     } catch { fail(23) }
   }
-  content.push({type:'text',text:[
-    'Output one valid JSON object matching the following JSON Schema. No code fences, preamble or reasoning.',
-    options.schema, options.prompt,
-    'Return ONLY the JSON object. For a text answer include message and empty nodes, edges and groups.'
-  ].join('\n')})
+  const verbatim = options.operation === 'verbatim'
+  if (verbatim) {
+    if (typeof options.prompt !== 'string' || (!count && !options.prompt.trim())) fail(26)
+    if (options.prompt.length) content.push({type:'text',text:options.prompt})
+  } else {
+    content.push({type:'text',text:[
+      'Output one valid JSON object matching the following JSON Schema. No code fences, preamble or reasoning.',
+      options.schema, options.prompt,
+      'Return ONLY the JSON object. For a text answer include message and empty nodes, edges and groups.'
+    ].join('\n')})
+  }
   const request = {provider,model,messages:[{role:'user',content}],tools:[],signal:AbortSignal.timeout(226000)}
   if (options.effort) request.reasoningEffort = options.effort
   let answer = '', finished = false
@@ -143,12 +149,12 @@ async function generate(ctx, options, menu, load) {
     }
   }
   if (!finished || !answer.trim()) fail(26)
-  return decodeAnswer(answer)
+  return verbatim ? answer : decodeAnswer(answer)
 }
 
 async function main() {
   const options = JSON.parse(fs.readFileSync(0,'utf8'))
-  if (!['catalog','generate'].includes(options.operation)) fail(20)
+  if (!['catalog','generate','verbatim'].includes(options.operation)) fail(20)
   const modules = resolve(dirname(process.execPath),'../Resources/dsh/node_modules')
   const load = name => import(pathToFileURL(join(modules,'@deepseek-ai',name,'lib/index.js')).href)
   const home = join(homedir(),'Library/Application Support/com.deepexi.deepexiworks/local-workspace/dsh')
@@ -170,7 +176,7 @@ async function main() {
     await ctx.plugin(await load('dsh-llm-pi-ai'),{providers:routes})
     const catalog = await discover(ctx,routes,preferred)
     const result = options.operation === 'catalog' ? {models:catalog} : await generate(ctx,options,catalog,load)
-    fs.writeFileSync('result.json', JSON.stringify(result), {flag:'wx',mode:0o600})
+    fs.writeFileSync('result.json', options.operation === 'verbatim' ? result : JSON.stringify(result), {flag:'wx',mode:0o600})
   } finally {
     await ctx.fiber.dispose()
   }

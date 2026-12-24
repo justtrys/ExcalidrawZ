@@ -1,6 +1,74 @@
 #if os(macOS) && CODEX_DESKTOP
 import Foundation
 
+/// Prompt policy is separate from layout. Neither blank option is a layout
+/// that can be returned by the model or used to re-style an existing graph.
+enum CodexTemplate: Hashable, Identifiable, Sendable {
+    case blank
+    case drawing
+    case styled(CodexStyle)
+
+    init(saved: String?) {
+        switch saved {
+        case "blank": self = .blank
+        case "drawing": self = .drawing
+        default: self = .styled(CodexStyle(rawValue: saved ?? "") ?? .auto)
+        }
+    }
+
+    var id: String {
+        switch self {
+        case .blank: "blank"
+        case .drawing: "drawing"
+        case .styled(let style): style.rawValue
+        }
+    }
+    var style: CodexStyle {
+        if case .styled(let style) = self { return style }
+        return .auto
+    }
+    var isBlank: Bool {
+        if case .styled = self { return false }
+        return true
+    }
+    var title: String {
+        switch self {
+        case .blank: "空白模板"
+        case .drawing: "空白绘图"
+        case .styled(let style): style.title
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .blank: "doc"
+        case .drawing: "pencil.and.outline"
+        case .styled(let style): style.symbol
+        }
+    }
+    var summary: String {
+        switch self {
+        case .blank: "只发原文和你附加的资料，不加提示词、历史或绘图偏好。回复按原文显示。"
+        case .drawing: "仅要求可编辑的绘图格式，不添加风格、历史或绘图偏好。"
+        case .styled(let style): style.summary
+        }
+    }
+
+    /// A pinned selection is explicit user data. Never add an instruction
+    /// or even a separator when there is no selection.
+    static func original(_ text: String, selection: String?) -> String {
+        guard let selection, !selection.isEmpty else { return text }
+        return text.isEmpty ? selection : text + "\n\n" + selection
+    }
+
+    func prompt(_ input: String, hasAttachments: Bool) -> String {
+        if isBlank { return input }
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return hasAttachments ? "请按参考图重绘为可编辑的图形，保留文字、层级和连接关系。" :
+            "请整理并美化引用的选区，保留原意和连接关系。"
+    }
+}
+
 /// Each recipe includes a semantic layout, a visual treatment, a prompt users
 /// can edit, and an example rendered with the exact same canvas pipeline.
 enum CodexStyle: String, Codable, CaseIterable, Identifiable, Sendable {

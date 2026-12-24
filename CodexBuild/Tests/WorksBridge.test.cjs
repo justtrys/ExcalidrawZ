@@ -57,6 +57,8 @@ test('DSH receives a tool-free turn, only final text is decoded', async () => {
     assert.equal(options.reasoningEffort,'low')
     assert.deepEqual(options.tools,[])
     assert.equal(options.messages.length,1)
+    assert.match(options.messages[0].content[0].text,/JSON Schema/)
+    assert.match(options.messages[0].content[0].text,/test/)
     yield {type:'reasoning-delta',text:'private thoughts'}
     yield {type:'text-delta',text:'{"message":"ok",'}
     yield {type:'text-delta',text:'"nodes":[],"edges":[]}'}
@@ -68,6 +70,43 @@ test('DSH receives a tool-free turn, only final text is decoded', async () => {
   assert.throws(()=>decodeAnswer('{"nodes":['),status(26))
   assert.throws(()=>decodeAnswer('{"nodes":[],"edges":1}'),status(26))
   assert.equal(decodeAnswer('你好').message,'你好')
+})
+
+test('verbatim sends exactly the author text, with no schema, wrapper or hidden messages', async () => {
+  const prompt = '  \n\t{"message":"🌿"}\n  说明 e\u0301\r\n   '
+  const literal = '  [42]\n{"nodes":[],"edges":[]}\n'
+  const llm = {async *stream(options) {
+    assert.deepEqual(options.messages, [{role:'user',content:[{type:'text',text:prompt}]}])
+    assert.deepEqual(options.tools,[])
+    assert.equal(options.systemPrompt,undefined)
+    yield {type:'reasoning-delta',text:'private thoughts'}
+    yield {type:'text-delta',text:literal}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }}
+  const opts = {...request,operation:'verbatim',prompt,schema:'must never be sent'}
+  assert.equal(await generate({llm},opts,await menu()),literal)
+  await assert.rejects(generate({llm},{...opts,prompt:''},await menu()),status(26))
+})
+
+test('verbatim accepts image-only without silently requesting a redraw', async t => {
+  const fs = require('node:fs')
+  const bytes = Buffer.from([1,2,3])
+  t.mock.method(fs,'readFileSync',name => {
+    assert.equal(name,'reference-1.png')
+    return bytes
+  })
+  const item = {id:'synthetic'}
+  const llm = {async *stream(options) {
+    assert.deepEqual(options.messages[0].content,[{type:'image',attachment:item}])
+    yield {type:'text-delta',text:'ok'}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }}
+  const ctx = {llm,plugin:async()=>{},attachments:{saveImages:async files => {
+    assert.deepEqual(files[0].data,bytes)
+    return [item]
+  }}}
+  const opts = {...request,operation:'verbatim',prompt:'',imageCount:1}
+  assert.equal(await generate(ctx,opts,await menu(),async()=>({})), 'ok')
 })
 
 test('provider failures and truncated streams produce status codes, never raw diagnostics', async () => {

@@ -14,6 +14,7 @@ final class CodexChatSession: ObservableObject {
         let images: [CodexImage]
         let reference: CodexCanvas.Selection?
         let withSnapshot: Bool
+        let template: CodexTemplate
         var style: CodexStyle
         var palette: CodexPalette
         var reply: CodexDiagram?
@@ -22,7 +23,36 @@ final class CodexChatSession: ObservableObject {
         var issue: String?
     }
 
-    @Published var input = ""
+    // Each window keeps the choice shown in its composer. Other windows
+    // can change the default for future chats, never a pending raw draft.
+    private let connection: CodexConnection
+    @Published private(set) var template: CodexTemplate {
+        didSet { connection.template = template }
+    }
+
+    init(connection: CodexConnection? = nil) {
+        let selected = connection ?? CodexConnection.shared
+        self.connection = selected
+        self.template = selected.template
+    }
+
+    // Only an unchanged insertion can be undone automatically. Once the
+    // author edits the draft, the entire text belongs to them.
+    private var beforeExample: String?
+    @Published var input = "" {
+        didSet { if oldValue != input { beforeExample = nil } }
+    }
+
+    func choose(_ choice: CodexTemplate, fill: String? = nil) {
+        let insert = fill?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        if choice.isBlank || insert, let beforeExample { input = beforeExample }
+        template = choice
+        guard insert, let fill else { return }
+        let original = input
+        input = original.isEmpty ? fill : original + "\n" + fill
+        if !template.isBlank { beforeExample = original }
+    }
+
     @Published var images = [CodexImage]()
     @Published var reference: CodexCanvas.Selection?
     @Published var withSnapshot = false
@@ -52,6 +82,7 @@ final class CodexChatSession: ObservableObject {
         images = []
         removeReference()
         messages.removeAll()
+        beforeExample = nil
         input = ""
         issue = nil
         lastInsert = nil
@@ -137,8 +168,10 @@ final class CodexChatSession: ObservableObject {
         }
     }
 
-    func restore(_ message: Message) {
+    func restore(_ message: Message, as choice: CodexTemplate? = nil) {
         guard !importing && !capturing else { return }
+        beforeExample = nil
+        template = choice ?? message.template
         input = message.prompt
         images = message.images
         reference = message.reference
@@ -149,13 +182,14 @@ final class CodexChatSession: ObservableObject {
 
     static func history(_ messages: [Message], for runtime: CodexRuntime) -> [CodexRuntime.Turn] {
         let route = runtime.conversationScope
-        return messages.filter { $0.route == route }.compactMap { item in
+        // A raw turn stays private to that send, even after switching back
+        // to a style that normally includes previous turns.
+        return messages.filter { $0.route == route && !$0.template.isBlank }.compactMap { item in
             item.reply.map { CodexRuntime.Turn(prompt:item.prompt,reply:$0) }
         }
     }
 
-    func send(runtime: CodexRuntime, canvas: CodexCanvas, style: CodexStyle = .auto,
-              palette: CodexPalette = .studio, direction: String = "", model: CodexModel? = nil) {
+    func send(runtime: CodexRuntime, canvas: CodexCanvas, palette: CodexPalette = .studio, direction: String = "", model: CodexModel? = nil) {
         guard !busy, !importing, !capturing, hasContent else { return }
         if runtime.backend == .works, model == nil || model?.model != runtime.model {
             issue = "请先在滴普 Works 列表中选择可用模型。"
@@ -165,18 +199,16 @@ final class CodexChatSession: ObservableObject {
             issue = "当前模型仅支持文字，请切换到支持图片的模型或移除附件。"
             return
         }
-        var prompt = input.trimmingCharacters(in:.whitespacesAndNewlines)
-        if prompt.isEmpty {
-            prompt = images.isEmpty ? "请整理并美化引用的选区，保留原意和连接关系。" :
-                "请按参考图重绘为可编辑的图形，保留文字、层级和连接关系。"
-        }
+        let template = self.template
+        let prompt = template.prompt(input, hasAttachments: !images.isEmpty)
+        let style = template.style
         guard prompt.count <= 8000 else { issue = "请将消息缩短至 8,000 字以内。"; return }
         let route = runtime.conversationScope
         let name = model?.displayName ?? (runtime.model.isEmpty ? runtime.backend.title : runtime.model)
         let attribution = [model?.providerName,name].compactMap { $0 }.joined(separator:" · ")
         let item = Message(prompt:prompt,model:attribution,route:route,
-                           images:images,reference:reference,withSnapshot:withSnapshot,style:style,palette:palette)
-        let history = Self.history(messages,for:runtime)
+                           images:images,reference:reference,withSnapshot:withSnapshot,template:template,style:style,palette:palette)
+        let history = template.isBlank ? [] : Self.history(messages,for:runtime)
         issue = nil
         input = ""
         images = []
@@ -198,7 +230,7 @@ final class CodexChatSession: ObservableObject {
                 try Task.checkCancellation()
                 let response = try await runtime.generate(prompt:prompt,history:history,selection:item.reference?.context,
                                                           images:pixels,selectionHasImage:item.withSnapshot && item.reference?.pixels != nil,
-                                                          style:style,direction:direction)
+                                                          template:template,direction:direction)
                 try Task.checkCancellation()
                 guard canvas.fileState.currentActiveFile?.id == canvas.fileID, token == requestID else { return }
                 messages[index].reply = response

@@ -27,8 +27,8 @@ final class CodexConnection: ObservableObject {
     @Published private(set) var executable: String
     @Published private(set) var model: String
     @Published private(set) var effort: String
-    @Published var style: CodexStyle {
-        didSet { defaults.set(style.rawValue,forKey:"CodexChat.style") }
+    @Published var template: CodexTemplate {
+        didSet { defaults.set(template.id,forKey:"CodexChat.style") }
     }
     @Published var palette: CodexPalette {
         didSet { defaults.set(palette.rawValue,forKey:"CodexChat.palette") }
@@ -51,7 +51,7 @@ final class CodexConnection: ObservableObject {
         executable = defaults.string(forKey:prefix + "executable") ?? ""
         model = defaults.string(forKey:prefix + "model") ?? ""
         effort = defaults.string(forKey:prefix + "effort") ?? ""
-        style = CodexStyle(rawValue:defaults.string(forKey:"CodexChat.style") ?? "") ?? .auto
+        template = CodexTemplate(saved: defaults.string(forKey:"CodexChat.style"))
         palette = CodexPalette(rawValue:defaults.string(forKey:"CodexChat.palette") ?? "") ?? .studio
         direction = defaults.string(forKey:prefix + "direction") ?? ""
     }

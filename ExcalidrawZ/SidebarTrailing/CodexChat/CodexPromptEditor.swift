@@ -8,8 +8,9 @@ struct CodexPromptEditor: NSViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
     @Binding var height: CGFloat
-    let addImages: ([CodexImage.Source]) -> Void
+    let addImages: (([CodexImage.Source]) -> Void)?
     let submit: () -> Void
+    var accessibilityLabel = "输入消息，可粘贴图片，按 Command 回车发送"
 
     final class Editor: NSTextView {
         var pasteboard: NSPasteboard = .general
@@ -21,13 +22,14 @@ struct CodexPromptEditor: NSViewRepresentable {
             if !accept(pasteboard) { super.paste(sender) }
         }
         func accept(_ board: NSPasteboard) -> Bool {
+            guard let addImages else { return false }
             let images = CodexImage.sources(from:board)
-            guard !images.isEmpty, let addImages else { return false }
+            guard !images.isEmpty else { return false }
             addImages(images)
             return true
         }
         override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-            if menuItem.action == #selector(paste(_:)), pasteboard.availableType(from:[.png,.tiff,.fileURL]) != nil {
+            if addImages != nil, menuItem.action == #selector(paste(_:)), pasteboard.availableType(from:[.png,.tiff,.fileURL]) != nil {
                 return true
             }
             return super.validateMenuItem(menuItem)
@@ -46,7 +48,7 @@ struct CodexPromptEditor: NSViewRepresentable {
             return super.performKeyEquivalent(with:event)
         }
         override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-            if sender.draggingPasteboard.availableType(from:[.fileURL,.png,.tiff]) != nil { return .copy }
+            if addImages != nil, sender.draggingPasteboard.availableType(from:[.fileURL,.png,.tiff]) != nil { return .copy }
             return super.draggingEntered(sender)
         }
         override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
@@ -95,6 +97,9 @@ struct CodexPromptEditor: NSViewRepresentable {
         editor.allowsUndo = true
         editor.isAutomaticQuoteSubstitutionEnabled = false
         editor.isAutomaticDashSubstitutionEnabled = false
+        editor.isAutomaticTextReplacementEnabled = false
+        editor.isAutomaticSpellingCorrectionEnabled = false
+        editor.smartInsertDeleteEnabled = false
         editor.drawsBackground = false
         editor.font = .systemFont(ofSize:14)
         editor.textColor = .labelColor
@@ -107,7 +112,7 @@ struct CodexPromptEditor: NSViewRepresentable {
         editor.textContainer?.containerSize = NSSize(width:0,height:CGFloat.greatestFiniteMagnitude)
         editor.textContainer?.widthTracksTextView = true
         editor.delegate = context.coordinator
-        editor.setAccessibilityLabel("输入消息，可粘贴图片，按 Command 回车发送")
+        editor.setAccessibilityLabel(accessibilityLabel)
         editor.registerForDraggedTypes([.fileURL,.png,.tiff,.string])
         scroll.documentView = editor
         return scroll

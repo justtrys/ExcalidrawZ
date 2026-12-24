@@ -45,6 +45,55 @@ enum RuntimeTests {
         precondition(answer.message == "你好" && answer.nodes.isEmpty)
         print("PASS CLI path with spaces, login, restricted flags, stdin, selection and six-turn limit")
 
+        // Byte-for-byte comparison at stdin, including indentation, decomposed
+        // Unicode, leading/trailing blank lines, and code that looks like JSON.
+        let wire = dir.appendingPathComponent("wire")
+        try install(#"""
+        flags=" $* "
+        case "$flags" in *--output-schema*|*wire-test*|*hidden-setting*) exit 3 ;; esac
+        for required in '--sandbox read-only' '--ephemeral' '--disable shell_tool' '--disable plugins' '--disable hooks'; do
+            case "$flags" in *" $required "*) ;; *) exit 4 ;; esac
+        done
+        while [ "$1" != --output-last-message ]; do shift; done
+        cat > "\#(wire.path)"
+        printf '%s' '{"message":"literal","nodes":[],"edges":[]}' > "$2"
+        """#)
+        let originalText = " \n  wire-test: e\u{301}，中文 🧭\n\t{\"a\": [1,2]}\r\n  "
+        let rawReply = try await runtime.generate(prompt:originalText,history:[prior],selection:nil,
+                                                   template:.blank,direction:"hidden-setting")
+        let wireData = try Data(contentsOf:wire)
+        precondition(wireData == Data(originalText.utf8))
+        precondition(rawReply.nodes.isEmpty && rawReply.message == #"{"message":"literal","nodes":[],"edges":[]}"#)
+        let selectedJSON = #"[{"type":"rectangle","text":"草稿"}]"#
+        _ = try await runtime.generate(prompt:originalText,history:[prior],selection:selectedJSON,
+                                       template:.blank,direction:"hidden-setting")
+        let selectionData = try Data(contentsOf:wire)
+        precondition(selectionData == Data((originalText + "\n\n" + selectedJSON).utf8))
+        precondition(CodexTemplate.original("", selection:selectedJSON) == selectedJSON)
+        let rawBody = try CodexRuntime.requestText(prompt:"",history:[prior],selection:nil,
+                                                   imageCount:1,selectionHasImage:false,
+                                                   template:.blank,direction:"hidden-setting")
+        precondition(rawBody.isEmpty)
+        precondition(CodexTemplate.blank.prompt("", hasAttachments:true).isEmpty)
+        precondition(CodexTemplate.blank.prompt("", hasAttachments:false).isEmpty)
+        precondition(CodexTemplate.drawing.prompt(originalText,hasAttachments:true).utf8.elementsEqual(originalText.utf8))
+        let drawBody = try CodexRuntime.requestText(prompt:originalText,history:[prior],selection:nil,
+                                                    imageCount:0,selectionHasImage:false,template:.drawing,
+                                                    direction:"hidden-setting")
+        precondition(drawBody.contains("response schema") && drawBody.hasSuffix(originalText))
+        for excluded in ["hidden-setting","prior-question","Choose layout","Selected style","Visual preferences"] {
+            precondition(!drawBody.contains(excluded))
+        }
+        let worksWire = CodexRuntime.WorksRequest(runtime:runtime,prompt:originalText,imageCount:1,verbatim:true)
+        let fields = try JSONSerialization.jsonObject(with:JSONEncoder().encode(worksWire)) as! [String:Any]
+        precondition(fields["schema"] == nil && fields["operation"] as? String == "verbatim")
+        precondition((fields["prompt"] as! String).utf8.elementsEqual(originalText.utf8))
+        let structured = CodexRuntime.WorksRequest(runtime:runtime,prompt:drawBody,imageCount:0,verbatim:false)
+        precondition(structured.operation == "generate" && structured.schema == CodexDiagram.schema)
+        precondition((try? CodexRuntime.response(Data("  ".utf8),verbatim:true)) == nil)
+        precondition((try? CodexRuntime.response(Data(repeating:65,count:128001),verbatim:true)) == nil)
+        print("PASS exact raw Codex stdin, Works request, explicit selection, literal JSON and style-free drawing")
+
         let cli = CodexRuntime(executable:URL(fileURLWithPath:"CodexBuild/Tests/mock-codex").path)
         let catalog = try await cli.catalog()
         precondition(catalog.models.map(\.model) == ["vision","text"])
@@ -68,6 +117,14 @@ enum RuntimeTests {
         config.select("--unexpected")
         config.chooseEffort("xhigh")
         precondition(config.selected == text && config.effort.isEmpty)
+        precondition(config.template == .styled(.auto))
+        defaults.set("platform",forKey:"CodexChat.style")
+        precondition(CodexConnection(defaults:defaults).template == .styled(.platform))
+        config.template = .blank
+        precondition(CodexConnection(defaults:defaults).template == .blank)
+        config.template = .drawing
+        precondition(CodexConnection(defaults:defaults).template == .drawing)
+        config.template = .blank
         config.direction = "Codex instructions"
         config.backend = .builtin
         precondition(config.models.isEmpty && CodexConnection(defaults:defaults).backend == .builtin)
@@ -76,7 +133,7 @@ enum RuntimeTests {
         config.backend = .works
         config.direction = "Works instructions"
         let recovered = CodexConnection(defaults:defaults)
-        precondition(recovered.backend == .works && recovered.direction == "Works instructions")
+        precondition(recovered.backend == .works && recovered.direction == "Works instructions" && recovered.template == .blank)
         precondition(recovered.runtime.conversationScope == "works/sample")
         precondition(recovered.runtime.conversationScope != cli.conversationScope)
         precondition(recovered.runtime.conversationScope != CodexRuntime(model:"another/vision",backend:.works).conversationScope)
@@ -133,7 +190,7 @@ enum RuntimeTests {
         printf '%s' '{"message":"收到参考图","nodes":[],"edges":[]}' > "$2"
         """#)
         _ = try await runtime.generate(prompt:"识图",history:[],selection:nil,images:[attachment.png,attachment.png],
-                                       style:.mind,direction:"CUSTOM-DIRECTION")
+                                       template:.styled(.mind),direction:"CUSTOM-DIRECTION")
         let path = try String(contentsOf:marker,encoding:.utf8).trimmingCharacters(in:.whitespacesAndNewlines)
         precondition(!files.fileExists(atPath:path))
         do {

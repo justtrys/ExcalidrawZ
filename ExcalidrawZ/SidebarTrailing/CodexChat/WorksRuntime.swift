@@ -24,13 +24,22 @@ extension CodexRuntime {
         return backend.rawValue + "/" + model.prefix { $0 != "/" }
     }
 
-    private struct WorksRequest: Encodable {
+    struct WorksRequest: Encodable {
         let operation: String
         let model: String
         let effort: String
         let prompt: String?
         let schema: String?
         let imageCount: Int
+
+        init(runtime: CodexRuntime, prompt: String?, imageCount: Int, verbatim: Bool) {
+            operation = prompt == nil ? "catalog" : (verbatim ? "verbatim" : "generate")
+            model = runtime.model
+            effort = runtime.effort
+            self.prompt = prompt
+            self.imageCount = imageCount
+            schema = operation == "generate" ? CodexDiagram.schema : nil
+        }
     }
     private struct WorksResponse: Decodable { var models: [CodexModel] }
 
@@ -61,13 +70,13 @@ extension CodexRuntime {
         return Catalog(version:"滴普 Works "+version,models:entries)
     }
 
-    func generateWithWorks(prompt:String,images:[Data]) async throws -> CodexDiagram {
+    func generateWithWorks(prompt:String,images:[Data],verbatim:Bool) async throws -> CodexDiagram {
         guard !model.isEmpty else { throw CodexIssue.problem("请等待滴普 Works 加载模型后再发送。") }
-        let data = try await worksRequest(app:worksBundle(),prompt:prompt,images:images)
-        return try CodexDiagram.decode(data)
+        let data = try await worksRequest(app:worksBundle(),prompt:prompt,images:images,verbatim:verbatim)
+        return try Self.response(data, verbatim: verbatim)
     }
 
-    private func worksRequest(app:Bundle,prompt:String?,images:[Data]) async throws -> Data {
+    private func worksRequest(app:Bundle,prompt:String?,images:[Data],verbatim:Bool = false) async throws -> Data {
         try Task.checkCancellation()
         guard let executableURL = app.executableURL,
               let bridge = Bundle.main.url(forResource:"WorksBridge",withExtension:"cjs") else {
@@ -83,8 +92,7 @@ extension CodexRuntime {
             try Task.checkCancellation()
             try image.write(to:folder.appendingPathComponent("reference-\(i+1).png"),options:.withoutOverwriting)
         }
-        let request = WorksRequest(operation:prompt == nil ? "catalog" : "generate",model:model,effort:effort,
-                                   prompt:prompt,schema:prompt == nil ? nil : CodexDiagram.schema,imageCount:images.count)
+        let request = WorksRequest(runtime:self,prompt:prompt,imageCount:images.count,verbatim:verbatim)
         let input = folder.appendingPathComponent("input")
         try JSONEncoder().encode(request).write(to:input,options:.withoutOverwriting)
         let handle = try FileHandle(forReadingFrom:input)
@@ -119,6 +127,9 @@ extension CodexRuntime {
         guard process.terminationStatus == 0,
               let size = try? result.resourceValues(forKeys:[.fileSizeKey]).fileSize,
               size > 0, size <= (prompt == nil ? 1_048_576 : 128_000) else {
+            if verbatim && process.terminationStatus == 26 {
+                throw CodexIssue.problem("滴普 Works 没有返回有效的文字回复，请重试。")
+            }
             throw Self.worksError(process.terminationStatus)
         }
         return try Data(contentsOf:result)

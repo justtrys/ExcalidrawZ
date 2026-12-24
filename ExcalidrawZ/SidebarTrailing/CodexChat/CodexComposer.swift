@@ -38,10 +38,11 @@ struct CodexComposer: View {
     let canvas: CodexCanvas?
     let allowed: Bool
     @Binding var focused: Bool
-    let gallery: (CodexStyle) -> Void
+    let gallery: (CodexTemplate) -> Void
     let enlarge: (NSImage) -> Void
     @State private var inputHeight: CGFloat = 46
     @State private var targeted = false
+    @State private var inspecting = false
     @State private var selected = [String]()
     @State private var preparing = false
     private var accent: Color { CodexStyle.auto.accent }
@@ -91,8 +92,7 @@ struct CodexComposer: View {
                 }
                 ZStack(alignment:.topLeading) {
                     if session.input.isEmpty {
-                        Text(session.hasImages ? "描述需求，或直接发送重绘…" :
-                                session.reference == nil ? "描述想法，或粘贴参考图…" : "你想怎样修改选区？")
+                        Text(placeholder)
                             .font(.system(size:14)).foregroundStyle(.secondary).padding(.top,2)
                             .allowsHitTesting(false)
                     }
@@ -129,12 +129,27 @@ struct CodexComposer: View {
                 return true
             }
             HStack(spacing:4) {
-                Text(footer).lineLimit(1).truncationMode(.tail).help(footer)
+                if session.template == .blank {
+                    Button { inspecting = true } label: {
+                        Label(footer, systemImage:"eye").lineLimit(1).truncationMode(.tail)
+                    }.buttonStyle(.plain).help("查看本次发送给 " + connection.destination + " 的原文和附件")
+                        .disabled(session.reference != nil && !allowed)
+                } else {
+                    Text(footer).lineLimit(1).truncationMode(.tail).help(footer)
+                }
                 Spacer(minLength:0)
                 Text("⌘↩ 发送").fixedSize()
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal,5)
         }
         .padding(.horizontal,11).padding(.bottom,11).padding(.top,5)
+        .sheet(isPresented:$inspecting) {
+            if session.template == .blank && (session.reference == nil || allowed) {
+                CodexOriginalSheet(session:session, destination:connection.destination)
+            }
+        }
+        .onChange(of:allowed) { _, value in if !value { inspecting = false } }
+        .onChange(of:session.template) { _,_ in inspecting = false }
+        .onChange(of:canvas?.fileID) { _,_ in inspecting = false }
         .task(id:canvas?.fileID) { await observeSelection() }
         .task(id:session.waitingForSelection ? selected : []) {
             guard let canvas, allowed, session.waitingForSelection, !selected.isEmpty else { return }
@@ -151,12 +166,26 @@ struct CodexComposer: View {
         .onDisappear { session.waitingForSelection = false }
     }
 
+    private var placeholder: String {
+        switch session.template {
+        case .blank: return "写下你的原文，不附加提示词…"
+        case .drawing: return "描述想画的内容，不限定风格…"
+        case .styled:
+            if session.hasImages { return "描述需求，或直接发送重绘…" }
+            return session.reference == nil ? "描述想法，或粘贴参考图…" : "你想怎样修改选区？"
+        }
+    }
+
     private var footer: String {
         if targeted { return "松开以添加参考图片" }
         var parts = [String]()
         if !session.images.isEmpty { parts.append("\(session.images.count) 张图片") }
         if session.reference != nil { parts.append(session.withSnapshot ? "选区与截图" : "选区文字与布局") }
-        if parts.isEmpty { return "仅发送对话给 " + connection.destination }
+        if session.template.isBlank {
+            let mode = session.template == .blank ? "原文直发" : "仅附绘图格式"
+            return mode + " · " + (parts.isEmpty ? "不带历史" : parts.joined(separator:" · "))
+        }
+        if parts.isEmpty { return "发送对话给 " + connection.destination }
         return connection.destination + " · " + parts.joined(separator:" · ")
     }
 
@@ -180,10 +209,11 @@ struct CodexComposer: View {
                 .help(allowed ? "引用当前框选的内容，也可以先点击再框选" : "文件受保护或已关闭 AI 访问")
             Spacer(minLength:0)
             Menu {
+                templateButton(.blank, label:"空白模板 · 原文直发")
+                templateButton(.drawing, label:"空白绘图 · 仅绘图格式")
+                Divider()
                 ForEach(CodexStyle.allCases) { style in
-                    Button { connection.style = style } label: {
-                        Label(style.title,systemImage:connection.style == style ? "checkmark" : style.symbol)
-                    }
+                    templateButton(.styled(style), label:style.title)
                 }
                 Divider()
                 Menu("配色 · " + connection.palette.title) {
@@ -193,16 +223,25 @@ struct CodexComposer: View {
                         }
                     }
                 }
-                Button("浏览示例与提示词…") { gallery(connection.style == .auto ? .paper : connection.style) }
+                Button("浏览模板与提示词…") { gallery(session.template) }
             } label: {
                 HStack(spacing:4) {
-                    Image(systemName:connection.style.symbol).foregroundStyle(connection.style.accent)
-                    Text(connection.style.title).lineLimit(1)
+                    Image(systemName:session.template.symbol).foregroundStyle(session.template.style.accent)
+                    Text(session.template.title).lineLimit(1)
                     Image(systemName:"chevron.down").font(.system(size:9,weight:.medium))
                 }.font(.callout)
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("绘图风格 · " + connection.style.summary)
+                .help(session.template.summary).accessibilityLabel("提示词模板，" + session.template.title)
         }
+    }
+
+    private func templateButton(_ choice: CodexTemplate, label: String) -> some View {
+        Button {
+            session.choose(choice)
+            focused = true
+        } label: {
+            Label(label,systemImage:session.template == choice ? "checkmark" : choice.symbol)
+        }.help(choice.summary)
     }
 
     private func referenceCard(_ ref: CodexCanvas.Selection) -> some View {
@@ -294,8 +333,56 @@ struct CodexComposer: View {
 
     private func send() {
         guard canSend, let canvas else { return }
-        session.send(runtime:connection.runtime,canvas:canvas,style:connection.style,
+        session.send(runtime:connection.runtime,canvas:canvas,
                      palette:connection.palette,direction:connection.direction,model:connection.selected)
+    }
+}
+
+struct CodexOriginalSheet: View {
+    @ObservedObject var session: CodexChatSession
+    let destination: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let original = CodexTemplate.original(session.input, selection: session.reference?.context)
+        VStack(alignment:.leading, spacing:14) {
+            Label("发送前预览",systemImage:"eye").font(.title2.bold())
+            Text("交给 " + destination + " 的文字如下。应用不会加入模板、历史对话、偏好或绘图指令。")
+                .foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
+            ScrollView {
+                if original.isEmpty {
+                    Text("没有附加文字").foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
+                } else {
+                    Text(verbatim:original).font(.system(.body,design:.monospaced)).textSelection(.enabled)
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                }
+            }.frame(height:230).padding(12).background(.background,in:RoundedRectangle(cornerRadius:10))
+            if session.reference != nil {
+                Label("已附加你引用的选区数据，移除引用即可取消。",systemImage:"selection.pin.in.out")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if session.hasImages {
+                HStack(spacing:8) {
+                    ForEach(session.images) { image in
+                        if let thumbnail = image.thumbnail {
+                            Image(nsImage:thumbnail).resizable().scaledToFit().frame(width:60,height:44)
+                        }
+                    }
+                    if session.withSnapshot, let thumbnail = session.reference?.thumbnail {
+                        Image(nsImage:thumbnail).resizable().scaledToFit().frame(width:60,height:44)
+                    }
+                    Text("图片单独发送").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            HStack {
+                Button("复制文字") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(original,forType:.string)
+                }.disabled(original.isEmpty)
+                Spacer()
+                Button("返回编辑") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(20).frame(width:535)
     }
 }
 #endif

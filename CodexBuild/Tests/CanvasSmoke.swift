@@ -211,7 +211,7 @@ enum CanvasSmoke {
             if let error = connection.error { throw CodexIssue.problem(error) }
             connection.select("")
             connection.chooseEffort("")
-            connection.style = .auto
+            session.choose(.styled(.auto))
             note("CLI: "+connection.version+" · \(connection.models.count) models")
             guard let model = connection.models.first(where:{ $0.isDefault && $0.supportsImages }) ?? connection.models.first(where: { $0.supportsImages }) else {
                 throw CodexIssue.problem("missing vision model")
@@ -229,7 +229,53 @@ enum CanvasSmoke {
             try render("welcome")
             try render("narrow",260,670)
             try shot(CodexSettings(),"settings",576,534)
-            try shot(CodexGallerySheet(style:.platform,canvas:canvas,use:{_,_,_ in}),"gallery",906,692)
+            try shot(CodexGallerySheet(template:.styled(.platform),canvas:canvas,use:{_,_,_ in}),"gallery",906,692)
+            try shot(CodexGallerySheet(template:.blank,canvas:nil,use:{_,_,_ in}),"blank-sheet",906,565)
+            try shot(CodexGallerySheet(template:.drawing,canvas:nil,use:{_,_,_ in}),"drawing-sheet",906,565)
+            if !worksCLI && !liveCLI {
+                let text = "  项目 A\n    保留缩进，还有 {\"mode\":\"test\"}  \n"
+                session.input = text
+                session.choose(.styled(.paper), fill:CodexStyle.paper.example)
+                try require(session.input.contains(CodexStyle.paper.example), "deliberate template fill")
+                session.choose(.blank)
+                try require(session.input.utf8.elementsEqual(text.utf8), "blank removes only unchanged example and keeps exact draft")
+                session.choose(.styled(.flow), fill:"模板")
+                session.input += "手动改过"
+                session.choose(.blank)
+                try require(session.input == text + "\n模板手动改过", "blank never deletes a manually edited example")
+                session.clear()
+                session.choose(.blank, fill:"")
+                try require(session.input.isEmpty && !session.hasContent, "empty template adds no text or newline")
+                try render("blank")
+                try render("blank-narrow",260,670)
+                let anotherWindow = CodexChatSession()
+                try require(anotherWindow.template == .blank, "new chat remembers the blank choice")
+                anotherWindow.choose(.styled(.paper))
+                try require(session.template == .blank && connection.template == .styled(.paper), "another window cannot add a style to an open blank chat")
+                session.input = text
+                try shot(CodexOriginalSheet(session:session,destination:"Codex"),"blank-inspect",560,400)
+                session.send(runtime:cli,canvas:canvas,direction:"never transmit",model:model)
+                try await waitFor { !session.busy }
+                guard let raw = session.messages.last, let literal = raw.reply?.message else {
+                    throw CodexIssue.problem(session.messages.last?.issue ?? "no raw reply")
+                }
+                try require(literal.utf8.elementsEqual(text.utf8) && raw.prompt.utf8.elementsEqual(text.utf8)
+                            && raw.preview == nil && raw.template == .blank, "raw chat preserves whitespace and disables drawing output")
+                try require(CodexChatSession.history(session.messages,for:cli).isEmpty, "no raw text forwarded to later template turns")
+                try render("blank-reply")
+                session.restore(raw,as:.drawing)
+                try require(connection.template == .drawing && session.input == text && session.messages.count == 1,
+                            "drawing conversion restores the source without sending")
+                session.send(runtime:cli,canvas:canvas,direction:"never transmit",model:model)
+                try await waitFor { !session.busy }
+                let untouched = try await elements().isEmpty
+                try require(session.messages.last?.preview != nil && untouched,
+                            "blank drawing keeps editable preview and leaves canvas untouched")
+                session.restore(raw)
+                try require(connection.template == .blank && session.input == text,"retry restores original mode and text")
+                session.clear()
+                session.choose(.styled(.auto))
+            }
             let prefs = AIChatPreferences.shared
             prefs.setAllowsFileAccess(false,for:state.currentActiveFile)
             var refusedSelection = false
@@ -282,7 +328,7 @@ enum CanvasSmoke {
             try require(try await elements().isEmpty,"undo dense insert leaves empty fixture")
             if worksCLI {
                 note("Testing Works dense prompt")
-                let graph = try await cli.generate(prompt:CodexStyle.platform.example,history:[],selection:nil,style:.platform)
+                let graph = try await cli.generate(prompt:CodexStyle.platform.example,history:[],selection:nil,template:.styled(.platform))
                 try JSONEncoder().encode(graph).write(to:dir.appendingPathComponent("works-graph.json"))
                 try await exportTest(graph,"works-platform")
                 try require(graph.layout == .platform && graph.groups?.count == 3 && graph.nodes.count >= 12 &&
@@ -341,6 +387,15 @@ enum CanvasSmoke {
             session.drop([NSItemProvider(object:imageURL as NSURL)])
             try await waitFor(ticks:60) { !session.importing }
             try require(session.images.count == 1,"file drop loads an image")
+            if !worksCLI && !liveCLI {
+                let picture = CodexChatSession()
+                picture.images = session.images
+                picture.choose(.blank)
+                picture.send(runtime:cli,canvas:canvas,model:model)
+                try await waitFor { !picture.busy }
+                try require(picture.messages.first?.prompt == "" && picture.messages.first?.reply?.message == "image only",
+                            "blank image attachment never synthesizes a redraw request")
+            }
             if let textOnly = connection.models.first(where: { !$0.supportsImages }) {
                 session.send(runtime:cli,canvas:canvas,model:textOnly)
                 try require(session.issue != nil && session.messages.isEmpty && session.images.count == 1,
@@ -349,7 +404,8 @@ enum CanvasSmoke {
             }
             session.input = "按参考图重绘，保持横向排列、原有的 4 个节点及 3 条箭头。不要添加分支。"
             try render("image")
-            session.send(runtime:cli,canvas:canvas,style:.flow,model:model)
+            session.choose(.styled(.flow))
+            session.send(runtime:cli,canvas:canvas,model:model)
             layout.isInspectorPresented = false
             try await Task.sleep(nanoseconds:300_000_000)
             layout.isInspectorPresented = true
@@ -385,6 +441,15 @@ enum CanvasSmoke {
             let selected = try await canvas.captureSelection()
             try require(selected.context.contains("支付") && !selected.context.contains("file:///"),"selection includes labels, excludes file path")
             try require(selected.thumbnail != nil && selected.pixels != nil && selected.canReplace,"complete selection has a thumbnail and is replaceable")
+            if !worksCLI && !liveCLI {
+                let pinnedOnly = CodexChatSession()
+                pinnedOnly.reference = selected
+                pinnedOnly.choose(.blank)
+                pinnedOnly.send(runtime:cli,canvas:canvas,model:model)
+                try await waitFor { !pinnedOnly.busy }
+                try require(pinnedOnly.messages.first?.prompt == "" && pinnedOnly.messages.first?.reply?.message == selected.context,
+                            "explicit blank selection sends exactly its data with no edit instruction")
+            }
             _ = try await core.webView.callAsyncJavaScript("""
                 const h = window.excalidrawZHelper;
                 const link = h.getElements().find(e=>e.type==="arrow");
@@ -423,7 +488,8 @@ enum CanvasSmoke {
             session.input = "给上一版加上支付失败分支，失败后走取消订单。保留成功路径。"
             try render("pinned")
             try render("pinned-narrow",260,725)
-            session.send(runtime:cli,canvas:canvas,style:.flow,model:model)
+            session.choose(.styled(.flow))
+            session.send(runtime:cli,canvas:canvas,model:model)
             try await waitFor { !session.busy }
             guard let second=session.messages.last, let next=second.preview else {
                 throw CodexIssue.problem(session.messages.last?.issue ?? "no revision")

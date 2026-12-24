@@ -76,7 +76,8 @@ extension CodexStyle {
 struct CodexWelcome: View {
     @ObservedObject private var connection = CodexConnection.shared
     @ObservedObject private var gallery = CodexGallery.shared
-    let open: (CodexStyle) -> Void
+    let template: CodexTemplate
+    let open: (CodexTemplate) -> Void
     @State private var dense = true
     private var styles: [CodexStyle] { dense ? CodexStyle.triptychs : CodexStyle.essentials }
 
@@ -84,8 +85,10 @@ struct CodexWelcome: View {
         ScrollView {
             VStack(alignment:.leading,spacing:16) {
                 VStack(alignment:.leading,spacing:7) {
-                    Text("想画点什么？").font(.system(size:23,weight:.bold))
-                    Text("描述想法、粘贴图片，或框选画布上的图形继续修改。")
+                    Text(template == .blank ? "写下你的想法" : "想画点什么？")
+                        .font(.system(size:23,weight:.bold))
+                    Text(template.isBlank ? template.summary :
+                         "描述想法、粘贴图片，或框选画布上的图形继续修改。")
                         .foregroundStyle(.secondary).font(.callout).lineSpacing(2)
                         .fixedSize(horizontal:false,vertical:true)
                 }.padding(.top,10)
@@ -96,11 +99,11 @@ struct CodexWelcome: View {
                 HStack {
                     Text(dense ? "高密度模板" : "常用模板").font(.headline)
                     Spacer()
-                    Button("浏览提示词") { open(dense ? .paper : .flow) }.buttonStyle(.link).font(.callout)
+                    Button("浏览提示词") { open(.styled(dense ? .paper : .flow)) }.buttonStyle(.link).font(.callout)
                 }
                 LazyVGrid(columns:[GridItem(.flexible(),spacing:10),GridItem(.flexible())],spacing:10) {
                     ForEach(styles) { style in
-                        Button { open(style) } label: {
+                        Button { open(.styled(style)) } label: {
                             VStack(alignment:.leading,spacing:8) {
                                 SwiftUI.Group {
                                     if let image = gallery.thumbnails[connection.palette]?[style] {
@@ -133,10 +136,27 @@ struct CodexWelcome: View {
 struct CodexGallerySheet: View {
     private let gallery = CodexGallery.shared
     @Environment(\.dismiss) private var dismiss
-    @State var style: CodexStyle
-    @State var palette: CodexPalette = .studio
+    private enum Category { case blank, dense, essentials }
+    @State private var template: CodexTemplate
+    @State private var palette: CodexPalette
+    @State private var blankDraft = ""
+    @State private var blankFocused = false
+    @State private var blankHeight: CGFloat = 46
+    @State private var blankChoice: CodexTemplate
     let canvas: CodexCanvas?
-    let use: (CodexStyle,CodexPalette,String?) -> Void
+    let use: (CodexTemplate,CodexPalette,String?) -> Void
+
+    init(template: CodexTemplate, palette: CodexPalette = .studio, canvas: CodexCanvas?,
+         use: @escaping (CodexTemplate,CodexPalette,String?) -> Void) {
+        let starting: CodexTemplate = template == .styled(.auto) ? .blank : template
+        _template = State(initialValue: starting)
+        _palette = State(initialValue: palette)
+        _blankChoice = State(initialValue: starting.isBlank ? starting : .blank)
+        self.canvas = canvas
+        self.use = use
+    }
+
+    private var style: CodexStyle { template.style }
     @State private var prompts = [CodexStyle:String]()
     @State private var subject = ""
     @State private var enlarged = false
@@ -152,6 +172,7 @@ struct CodexGallerySheet: View {
 
     private func loadPreview() async {
         error = nil
+        guard !template.isBlank else { return }
         guard let canvas else {
             error = "请先打开一个本地画布。"
             return
@@ -169,115 +190,207 @@ struct CodexGallerySheet: View {
             if !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
-    private var category: Binding<Bool> {
-        Binding(get:{ style.isTriptych },set:{ style = $0 ? .paper : .flow })
+    private var category: Binding<Category> {
+        Binding(get:{
+            template.isBlank ? .blank : (style.isTriptych ? .dense : .essentials)
+        }, set:{ next in
+            switch next {
+            case .blank: template = blankChoice
+            case .dense: template = .styled(.paper)
+            case .essentials: template = .styled(.flow)
+            }
+        })
     }
 
     var body: some View {
-        VStack(alignment:.leading,spacing:12) {
+        VStack(alignment:.leading,spacing:14) {
             HStack {
                 Label("风格与提示词",systemImage:"square.grid.2x2").font(.title2.bold())
                 Spacer()
-                ForEach(CodexPalette.allCases) { choice in
-                    Button { palette = choice } label: {
-                        HStack(spacing:5) {
-                            HStack(spacing:-2) {
-                                ForEach(choice.samples,id:\.self) { hex in
-                                    let rgb = Int(hex.dropFirst(),radix:16) ?? 0
-                                    Circle().fill(Color(red:Double(rgb >> 16)/255,green:Double((rgb >> 8) & 255)/255,
-                                                        blue:Double(rgb & 255)/255))
-                                        .frame(width:10,height:10)
-                                }
-                            }
-                            Text(choice.title).font(.callout)
-                        }.padding(.horizontal,7).padding(.vertical,5)
-                            .background(palette == choice ? Color.secondary.opacity(0.14) : .clear,
-                                        in:RoundedRectangle(cornerRadius:7))
-                    }.buttonStyle(.plain).help("预览" + choice.title)
-                }
+                if !template.isBlank { palettePicker }
                 Button { dismiss() } label: { Image(systemName:"xmark.circle.fill").font(.title2) }
                     .buttonStyle(.plain).foregroundStyle(.secondary).keyboardShortcut(.cancelAction).help("关闭")
             }
             HStack(spacing:6) {
                 Picker("模板分类",selection:category) {
-                    Text("三段式").tag(true)
-                    Text("常用").tag(false)
-                }.labelsHidden().pickerStyle(.segmented).frame(width:145).padding(.trailing,6)
-                ForEach(styles) { item in
-                    Button { style = item } label: {
-                        HStack(spacing:5) { Image(systemName:item.symbol); Text(item.title) }
-                            .font(.callout.weight(.medium)).frame(maxWidth:.infinity).padding(.vertical,8)
-                            .foregroundStyle(style == item ? Color.white : Color.primary)
-                            .background(style == item ? item.accent : Color.secondary.opacity(0.09),
-                                        in:RoundedRectangle(cornerRadius:9))
-                    }.buttonStyle(.plain)
-                }
-            }
-            SwiftUI.Group {
-                if let preview {
-                    Button { enlarged = true } label: {
-                        Image(nsImage:preview.image).resizable().scaledToFit().padding(13)
-                    }.buttonStyle(.plain).help("放大查看可编辑样例")
-                } else if let error {
-                    VStack {
-                        Text(error).foregroundStyle(Color.black)
-                        Button("重试") { retry &+= 1 }
+                    Text("空白模板").tag(Category.blank)
+                    Text("三段式").tag(Category.dense)
+                    Text("常用").tag(Category.essentials)
+                }.labelsHidden().pickerStyle(.segmented).frame(width:216).padding(.trailing,5)
+                if !template.isBlank {
+                    ForEach(styles) { item in
+                        Button { template = .styled(item) } label: {
+                            HStack(spacing:4) { Image(systemName:item.symbol); Text(item.title).lineLimit(1) }
+                                .font(.callout.weight(.medium)).frame(maxWidth:.infinity).padding(.vertical,8)
+                                .foregroundStyle(style == item ? Color.white : Color.primary)
+                                .background(style == item ? item.accent : Color.secondary.opacity(0.09),
+                                            in:RoundedRectangle(cornerRadius:9))
+                        }.buttonStyle(.plain)
                     }
-                } else { ProgressView() }
-            }.frame(maxWidth:.infinity).frame(height:style.isTriptych ? 323 : 294)
-                .background(.white,in:RoundedRectangle(cornerRadius:14))
-                .overlay(alignment:.bottomTrailing) {
-                    Button { enlarged = true } label: {
-                        Image(systemName:"plus.magnifyingglass").font(.title3).padding(9)
-                    }.buttonStyle(.plain).foregroundStyle(.gray).disabled(preview == nil).help("放大样例")
-                }
-            HStack(spacing:6) {
-                Text("提示词").font(.headline)
-                Text("· " + style.summary).font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                if style.isTriptych {
-                    Menu("切换场景") {
-                        ForEach(style.briefs) { brief in
-                            Button { prompts[style] = brief.content } label: {
-                                if currentPrompt == brief.content { Label(brief.title,systemImage:"checkmark") }
-                                else { Text(brief.title) }
-                            }
-                        }
-                    }.menuStyle(.borderlessButton).fixedSize().help("选择另一个提示词，预览仍为原始样例")
-                }
-                Button("恢复示例") { prompts[style] = nil }.buttonStyle(.link).disabled(prompts[style] == nil)
-            }
-            if style.isTriptych {
-                HStack(spacing:8) {
-                    TextField("输入你的主题，例如，多模态商品搜索",text:$subject).textFieldStyle(.roundedBorder)
-                        .onSubmit { if !subject.isEmpty { prompts[style] = style.prompt(for:subject) } }
-                    Button("套用主题") { prompts[style] = style.prompt(for:subject) }
-                        .disabled(subject.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                    Button("改用选区或参考图") { prompts[style] = style.prompt(for:"") }
-                        .help("改写为参考素材提示词。返回聊天后，引用选区或附图再发送。")
                 }
             }
-            TextField("编辑提示词",text:Binding(get:{ currentPrompt },set:{ prompts[style] = $0 }),
-                      axis:.vertical)
-                .textFieldStyle(.plain).font(.body).lineLimit(4...5).padding(10)
-                .background(.background,in:RoundedRectangle(cornerRadius:9))
-            HStack {
-                Button("另存为 .excalidraw…") { preview?.save(name:style.title) }
-                    .disabled(preview == nil)
-                Button("复制提示词") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(currentPrompt,forType:.string)
-                }
-                Spacer()
-                Button("只用风格") { use(style,palette,nil); dismiss() }
-                Button("填入提示词") { use(style,palette,currentPrompt); dismiss() }
-                    .keyboardShortcut(.defaultAction)
-            }
+            if template.isBlank { blankEditor }
+            else { recipeEditor }
         }.padding(20).frame(width:874)
             .sheet(isPresented:$enlarged) {
                 if let preview { CodexPreviewSheet(image:preview.image,save:{ preview.save(name:style.title) }) }
             }
-            .task(id:[canvas?.fileID ?? "",style.rawValue,palette.rawValue,String(retry)]) { await loadPreview() }
+            .task(id:[canvas?.fileID ?? "",template.id,palette.rawValue,String(retry)]) { await loadPreview() }
+    }
+
+    private var palettePicker: some View {
+        ForEach(CodexPalette.allCases) { choice in
+            Button { palette = choice } label: {
+                HStack(spacing:5) {
+                    HStack(spacing:-2) {
+                        ForEach(choice.samples,id:\.self) { hex in
+                            let rgb = Int(hex.dropFirst(),radix:16) ?? 0
+                            Circle().fill(Color(red:Double(rgb >> 16)/255,green:Double((rgb >> 8) & 255)/255,
+                                                blue:Double(rgb & 255)/255))
+                                .frame(width:10,height:10)
+                        }
+                    }
+                    Text(choice.title).font(.callout)
+                }.padding(.horizontal,7).padding(.vertical,5)
+                    .background(palette == choice ? Color.secondary.opacity(0.14) : .clear,
+                                in:RoundedRectangle(cornerRadius:7))
+            }.buttonStyle(.plain).help("预览" + choice.title)
+        }
+    }
+
+    private var blankEditor: some View {
+        VStack(alignment:.leading,spacing:16) {
+            HStack(spacing:12) {
+                outputChoice(.blank, title:"原文直发")
+                outputChoice(.drawing, title:"生成可编辑图")
+            }
+            HStack {
+                Text("自定义提示词").font(.headline)
+                Text("可留空").font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Text("\(blankDraft.count) / 8,000").monospacedDigit().foregroundStyle(.secondary)
+                Button("清空") { blankDraft = "" }.buttonStyle(.link).disabled(blankDraft.isEmpty)
+            }
+            ZStack(alignment:.topLeading) {
+                if blankDraft.isEmpty {
+                    Text("在这里写自己的提示词，或直接回到聊天框输入。")
+                        .font(.system(size:14)).foregroundStyle(.secondary).padding(.top,2)
+                        .allowsHitTesting(false)
+                }
+                CodexPromptEditor(text:$blankDraft, focused:$blankFocused, height:$blankHeight,
+                                  addImages:nil, submit:useBlank, accessibilityLabel:"自定义提示词")
+            }.frame(height:216).padding(12)
+                .background(.background,in:RoundedRectangle(cornerRadius:11))
+                .overlay(RoundedRectangle(cornerRadius:11).stroke(.secondary.opacity(0.2)))
+            HStack(spacing:10) {
+                Label("保留手写草稿和附件，移除刚填入且未修改的示例。",systemImage:"info.circle")
+                    .font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("复制提示词") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(blankDraft,forType:.string)
+                }.disabled(blankDraft.isEmpty)
+                Button(blankIsEmpty ? "使用" + template.title : "填入聊天框", action:useBlank)
+                    .keyboardShortcut(.defaultAction).disabled(blankDraft.count > 8000)
+            }
+        }.padding(.top,5)
+    }
+
+    private var blankIsEmpty: Bool { blankDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+
+    private func useBlank() {
+        guard template.isBlank, blankDraft.count <= 8000 else { return }
+        use(template, palette, blankIsEmpty ? nil : blankDraft)
+        dismiss()
+    }
+
+    private func outputChoice(_ item: CodexTemplate, title: String) -> some View {
+        let selected = template == item
+        let accent = CodexStyle.auto.accent
+        return Button {
+            template = item
+            blankChoice = item
+        } label: {
+            HStack(alignment:.top,spacing:11) {
+                Image(systemName:item.symbol).font(.title2).foregroundStyle(accent)
+                    .frame(width:32,height:32).background(accent.opacity(0.10),in:RoundedRectangle(cornerRadius:8))
+                VStack(alignment:.leading,spacing:6) {
+                    Text(title).font(.headline)
+                    Text(item.summary).font(.callout).foregroundStyle(.secondary)
+                        .lineSpacing(2).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
+                }.frame(maxWidth:.infinity,alignment:.leading)
+                Image(systemName:selected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected ? accent : Color.secondary.opacity(0.5))
+            }.padding(14).frame(maxWidth:.infinity,minHeight:93,alignment:.topLeading)
+                .background(selected ? accent.opacity(0.07) : Color.secondary.opacity(0.05),
+                            in:RoundedRectangle(cornerRadius:12))
+                .overlay(RoundedRectangle(cornerRadius:12).stroke(selected ? accent : Color.secondary.opacity(0.15)))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder private var recipeEditor: some View {
+        SwiftUI.Group {
+            if let preview {
+                Button { enlarged = true } label: {
+                    Image(nsImage:preview.image).resizable().scaledToFit().padding(13)
+                }.buttonStyle(.plain).help("放大查看可编辑样例")
+            } else if let error {
+                VStack {
+                    Text(error).foregroundStyle(Color.black)
+                    Button("重试") { retry &+= 1 }
+                }
+            } else { ProgressView() }
+        }.frame(maxWidth:.infinity).frame(height:style.isTriptych ? 323 : 294)
+            .background(.white,in:RoundedRectangle(cornerRadius:14))
+            .overlay(alignment:.bottomTrailing) {
+                Button { enlarged = true } label: {
+                    Image(systemName:"plus.magnifyingglass").font(.title3).padding(9)
+                }.buttonStyle(.plain).foregroundStyle(.gray).disabled(preview == nil).help("放大样例")
+            }
+        HStack(spacing:6) {
+            Text("提示词").font(.headline)
+            Text("· " + style.summary).font(.callout).foregroundStyle(.secondary)
+            Spacer()
+            if style.isTriptych {
+                Menu("切换场景") {
+                    ForEach(style.briefs) { brief in
+                        Button { prompts[style] = brief.content } label: {
+                            if currentPrompt == brief.content { Label(brief.title,systemImage:"checkmark") }
+                            else { Text(brief.title) }
+                        }
+                    }
+                }.menuStyle(.borderlessButton).fixedSize().help("选择另一个提示词，预览仍为原始样例")
+            }
+            Button("恢复示例") { prompts[style] = nil }.buttonStyle(.link).disabled(prompts[style] == nil)
+        }
+        if style.isTriptych {
+            HStack(spacing:8) {
+                TextField("输入你的主题，例如，多模态商品搜索",text:$subject).textFieldStyle(.roundedBorder)
+                    .onSubmit { if !subject.isEmpty { prompts[style] = style.prompt(for:subject) } }
+                Button("套用主题") { prompts[style] = style.prompt(for:subject) }
+                    .disabled(subject.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                Button("改用选区或参考图") { prompts[style] = style.prompt(for:"") }
+                    .help("改写为参考素材提示词。返回聊天后，引用选区或附图再发送。")
+            }
+        }
+        TextField("编辑提示词",text:Binding(get:{ currentPrompt },set:{ prompts[style] = $0 }),
+                  axis:.vertical)
+            .textFieldStyle(.plain).font(.body).lineLimit(4...5).padding(10)
+            .background(.background,in:RoundedRectangle(cornerRadius:9))
+        HStack {
+            Button("另存为 .excalidraw…") { preview?.save(name:style.title) }
+                .disabled(preview == nil)
+            Button("复制提示词") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(currentPrompt,forType:.string)
+            }
+            Spacer()
+            Button("只用风格") { use(template,palette,nil); dismiss() }
+            Button("填入提示词") { use(template,palette,currentPrompt); dismiss() }
+                .disabled(currentPrompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                .keyboardShortcut(.defaultAction)
+        }
     }
 }
 

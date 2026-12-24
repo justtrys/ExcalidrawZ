@@ -10,7 +10,7 @@ struct CodexChatView: View {
     @ObservedObject private var connection = CodexConnection.shared
     @State private var settings = false
     @State private var enlarged: PresentedImage?
-    @State private var recipe: CodexStyle?
+    @State private var recipe: CodexTemplate?
     @State private var confirmingClear = false
     @State private var replacement: CodexChatSession.Message?
     @State private var focused = false
@@ -44,15 +44,11 @@ struct CodexChatView: View {
                     }
             } else { AIChatView() }
         }
-        .sheet(isPresented:$settings) { CodexSettings() }
-        .sheet(item:$recipe) { style in
-            CodexGallerySheet(style:style,palette:connection.palette,canvas:canvas) { style,palette,prompt in
-                connection.palette = palette
-                connection.style = style
-                if let prompt {
-                    if !session.input.isEmpty { session.input += "\n" }
-                    session.input += prompt
-                }
+        .sheet(isPresented:$settings) { CodexSettings(session:session) }
+        .sheet(item:$recipe) { template in
+            CodexGallerySheet(template:template,palette:connection.palette,canvas:canvas) { choice,palette,prompt in
+                if !choice.isBlank { connection.palette = palette }
+                session.choose(choice, fill:prompt)
                 focused = true
             }
         }
@@ -91,12 +87,20 @@ struct CodexChatView: View {
     }
 
     private var header: some View {
-        HStack(spacing:15) {
+        HStack(spacing:12) {
             if connection.backend != .builtin {
-                Button { recipe = connection.style == .auto ? .paper : connection.style } label: {
+                Button { recipe = session.template } label: {
                     Label("风格库",systemImage:"square.grid.2x2").font(.callout.weight(.medium))
-                }.help("查看风格和示例提示词")
-                Spacer()
+                }.help("查看空白模板、绘图风格和示例提示词")
+                Button {
+                    session.choose(.blank)
+                    focused = true
+                } label: {
+                    Label("空白模板",systemImage: session.template == .blank ? "checkmark" : "doc")
+                        .font(.callout.weight(.medium)).lineLimit(1)
+                        .foregroundStyle(session.template == .blank ? accent : .primary)
+                }.help(CodexTemplate.blank.summary)
+                Spacer(minLength:0)
                 Button { confirmingClear = true } label: { Image(systemName:"square.and.pencil") }
                     .help("新对话").disabled(session.applying || (session.messages.isEmpty && !session.hasContent))
             } else { Spacer() }
@@ -107,7 +111,7 @@ struct CodexChatView: View {
 
     private var chat: some View {
         VStack(spacing:0) {
-            if session.messages.isEmpty { CodexWelcome { recipe = $0 } }
+            if session.messages.isEmpty { CodexWelcome(template:session.template) { recipe = $0 } }
             else { conversation }
             if let error = connection.error {
                 HStack {
@@ -118,7 +122,7 @@ struct CodexChatView: View {
                     Button("重试") { connection.refresh(force:true) }.buttonStyle(.link)
                 }.font(.callout).foregroundStyle(.orange).padding(.horizontal,14).padding(.bottom,6)
             }
-            if let last = session.messages.last, !session.busy, connection.selected != nil,
+            if let last = session.messages.last, !session.template.isBlank, !session.busy, connection.selected != nil,
                last.route != connection.runtime.conversationScope {
                 Label("已切换服务，仅带上当前提供方的对话。",systemImage:"arrow.triangle.2.circlepath")
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal,12)
@@ -174,7 +178,9 @@ struct CodexChatView: View {
                 if !item.images.isEmpty {
                     CodexImagesRow(images:item.images,enlarge:{ enlarged = PresentedImage(image:$0) })
                 }
-                Text(verbatim:item.prompt).textSelection(.enabled).lineSpacing(2)
+                if !item.prompt.isEmpty {
+                    Text(verbatim:item.prompt).textSelection(.enabled).lineSpacing(2)
+                }
             }.padding(11).background(accent.opacity(0.115),in:RoundedRectangle(cornerRadius:14))
                 .frame(maxWidth:.infinity,alignment:.trailing).padding(.leading,13)
             if let error = item.issue {
@@ -182,8 +188,28 @@ struct CodexChatView: View {
                 Button("重新编辑") { session.restore(item); focused = true }.disabled(session.importing || session.capturing)
             }
             if let reply = item.reply {
-                Label(item.model,systemImage:"sparkles").font(.callout.bold()).foregroundStyle(accent)
+                HStack(spacing:6) {
+                    Label(item.model,systemImage:"sparkles").font(.callout.bold()).foregroundStyle(accent)
+                    if item.template.isBlank {
+                        Text(item.template.title).font(.caption).foregroundStyle(.secondary).fixedSize()
+                    }
+                }
                 if !reply.message.isEmpty { Text(verbatim:reply.message).textSelection(.enabled).lineSpacing(3) }
+                if item.template == .blank {
+                    HStack(spacing:12) {
+                        Button("复制回复") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(reply.message, forType:.string)
+                        }
+                        Button("用原文绘图…") {
+                            session.restore(item, as:.drawing)
+                            focused = true
+                        }
+                        .disabled(session.busy || session.importing || session.capturing ||
+                                  session.hasContent || session.waitingForSelection)
+                        .help("把原始消息及附件放回输入框并切换到空白绘图，确认后再发送")
+                    }.buttonStyle(.link).font(.callout)
+                }
                 if let preview = item.preview {
                     draft(item,reply:reply,preview:preview)
                 } else if !reply.nodes.isEmpty && !session.busy, let canvas {

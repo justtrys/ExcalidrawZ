@@ -19,6 +19,7 @@ struct CodexSettingsEntry: View {
 }
 
 struct CodexSettings: View {
+    var session: CodexChatSession? = nil
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var connection = CodexConnection.shared
     @State private var manualPath = ""
@@ -97,7 +98,7 @@ struct CodexSettings: View {
                         .onChange(of:connection.direction) { _,text in
                             if text.count > 600 { connection.direction = String(text.prefix(600)) }
                         }
-                    Text("绘图偏好按运行时保存，随每条消息发送。切换运行时或滴普 Works 提供方时，历史对话不会转发。图片和选区只在你附加时发送。")
+                    Text("绘图偏好按运行时保存，仅用于自动风格和图形模板。空白模板与空白绘图不发送偏好或历史。图片和选区只在你附加时发送。")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
             } else {
@@ -108,7 +109,8 @@ struct CodexSettings: View {
                 if connection.backend != .builtin {
                     Button("恢复默认") {
                         showManual = false
-                        connection.style = .auto
+                        if let session { session.choose(.styled(.auto)) }
+                        else { connection.template = .styled(.auto) }
                         connection.palette = .studio
                         connection.direction = ""
                         connection.select("")
