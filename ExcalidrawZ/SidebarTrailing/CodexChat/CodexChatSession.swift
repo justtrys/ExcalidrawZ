@@ -18,6 +18,8 @@ final class CodexChatSession: ObservableObject {
         var style: CodexStyle
         var palette: CodexPalette
         var reply: CodexDiagram?
+        var mermaid: CodexMermaid?
+        var local = false
         var preview: CodexCanvas.Preview?
         var inserted: String?
         var issue: String?
@@ -189,6 +191,21 @@ final class CodexChatSession: ObservableObject {
         }
     }
 
+    var pastedChart: CodexMermaid? {
+        guard template == .drawing, images.isEmpty, reference == nil, !waitingForSelection else { return nil }
+        return CodexMermaid(input)
+    }
+
+    func previewLocally(on canvas: CodexCanvas) {
+        guard !busy, !importing, !capturing, let chart = pastedChart else { return }
+        let item = Message(prompt:input,model:"本地预览",route:"",images:[],reference:nil,withSnapshot:false,
+                           template:.drawing,style:.auto,palette:.studio,
+                           reply:CodexDiagram(message:input,nodes:[],edges:[]),mermaid:chart,local:true)
+        input = ""
+        messages.append(item)
+        redraw(item,as:.auto,on:canvas)
+    }
+
     func send(runtime: CodexRuntime, canvas: CodexCanvas, palette: CodexPalette = .studio, direction: String = "", model: CodexModel? = nil) {
         guard !busy, !importing, !capturing, hasContent else { return }
         if runtime.backend == .works, model == nil || model?.model != runtime.model {
@@ -234,14 +251,14 @@ final class CodexChatSession: ObservableObject {
                 try Task.checkCancellation()
                 guard canvas.fileState.currentActiveFile?.id == canvas.fileID, token == requestID else { return }
                 messages[index].reply = response
-                if !response.nodes.isEmpty {
-                    progress = "正在绘制预览…"
-                    let preview = try await canvas.preview(response,style:style,palette:palette)
-                    try Task.checkCancellation()
-                    guard token == requestID else { return }
-                    messages[index].preview = preview
-                    messages[index].style = style == .auto ? (response.layout ?? .flow) : style
+                if response.nodes.isEmpty {
+                    guard template == .drawing else { return }
+                    guard let chart = CodexMermaid(response.message) else {
+                        throw CodexIssue.problem("回复中没有可编辑的图形。请重新编辑，要求返回完整的节点和连线。")
+                    }
+                    messages[index].mermaid = chart
                 }
+                try await render(index,style:style,palette:palette,on:canvas,token:token)
             } catch {
                 if token == requestID { messages[index].issue = error.localizedDescription }
             }
@@ -252,28 +269,44 @@ final class CodexChatSession: ObservableObject {
         !message.images.isEmpty || (message.withSnapshot && message.reference?.pixels != nil)
     }
 
-    /// A style audition is a local re-layout of a stored graph. A new preview
-    /// has new IDs and cannot mutate or delete the previously inserted version.
-    func restyle(_ message: Message, as style: CodexStyle, palette: CodexPalette? = nil, on canvas: CodexCanvas) {
-        guard !busy, let graph = message.reply, !graph.nodes.isEmpty,
+    /// Initial generation, local imports and retries share the same preview path.
+    /// A fresh preview cannot mutate the previously inserted version.
+    private func render(_ i:Int, style:CodexStyle, palette:CodexPalette, on canvas:CodexCanvas, token:UUID) async throws {
+        guard let graph = messages[i].reply else { return }
+        let preview: CodexCanvas.Preview
+        if let chart = messages[i].mermaid {
+            progress = "正在转换 Mermaid…"
+            preview = try await canvas.preview(chart)
+        } else {
+            progress = "正在绘制预览…"
+            preview = try await canvas.preview(graph,style:style,palette:palette)
+        }
+        try Task.checkCancellation()
+        guard requestID == token else { return }
+        messages[i].preview = preview
+        messages[i].style = style == .auto ? (graph.layout ?? .flow) : style
+        messages[i].palette = palette
+        messages[i].inserted = nil
+        messages[i].issue = nil
+    }
+
+    func redraw(_ message: Message, as style: CodexStyle, palette: CodexPalette? = nil, on canvas: CodexCanvas) {
+        guard !busy, let graph = message.reply, !graph.nodes.isEmpty || message.mermaid != nil,
               let i = messages.firstIndex(where:{ $0.id == message.id }) else { return }
         let token = UUID()
         requestID = token
-        progress = "正在切换风格…"
+        progress = "正在绘制预览…"
         issue = nil
         work = Task {
             defer { if requestID == token { progress = nil; work = nil } }
             do {
-                let selected = palette ?? message.palette
-                let next = try await canvas.preview(graph,style:style,palette:selected)
-                guard requestID == token else { return }
-                messages[i].preview = next
-                messages[i].style = style
-                messages[i].palette = selected
-                messages[i].inserted = nil
-                messages[i].issue = nil
+                try Task.checkCancellation()
+                try await render(i,style:style,palette:palette ?? message.palette,on:canvas,token:token)
             } catch {
-                if requestID == token { issue = error.localizedDescription }
+                if requestID == token {
+                    if message.preview == nil { messages[i].issue = error.localizedDescription }
+                    else { issue = error.localizedDescription }
+                }
             }
         }
     }

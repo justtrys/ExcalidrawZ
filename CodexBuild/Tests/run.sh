@@ -4,7 +4,7 @@ cd "$(dirname "$0")/../.."
 mkdir -p .build
 if command -v node >/dev/null 2>&1; then node --test CodexBuild/Tests/WorksBridge.test.cjs; fi
 swiftc -parse-as-library -DCODEX_DESKTOP -module-cache-path .build/clang \
-  ExcalidrawZ/SidebarTrailing/CodexChat/{CodexDiagram,CodexRuntime,WorksRuntime,CodexStyle,CodexModels,CodexLayout,CodexTriptych,CodexGlyph,CodexRouter,CodexPalette,CodexExamples,CodexImage,CodexConnection}.swift \
+  ExcalidrawZ/SidebarTrailing/CodexChat/{CodexDiagram,CodexMermaid,CodexRuntime,WorksRuntime,CodexStyle,CodexModels,CodexLayout,CodexTriptych,CodexGlyph,CodexRouter,CodexPalette,CodexExamples,CodexImage,CodexConnection}.swift \
   CodexBuild/Tests/RuntimeTests.swift -o .build/runtime-tests
 .build/runtime-tests
 if [[ "${1:-}" != "--canvas" && "${1:-}" != "--folders" && "${1:-}" != "--bridge" && "${1:-}" != "--thumbnails" ]]; then exit 0; fi

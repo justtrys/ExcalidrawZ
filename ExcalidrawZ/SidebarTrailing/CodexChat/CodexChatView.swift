@@ -168,55 +168,69 @@ struct CodexChatView: View {
 
     private func message(_ item: CodexChatSession.Message) -> some View {
         VStack(alignment:.leading,spacing:10) {
-            VStack(alignment:.trailing,spacing:7) {
-                if let ref = item.reference {
-                    Button { if let canvas { session.locate(ref.stamp,on:canvas) } } label: {
-                        Label("引用 \(ref.count) 项" + (item.withSnapshot ? "与截图" : ""),systemImage:"scope")
-                            .font(.caption)
-                    }.buttonStyle(.link).help("定位引用的原图")
-                }
-                if !item.images.isEmpty {
-                    CodexImagesRow(images:item.images,enlarge:{ enlarged = PresentedImage(image:$0) })
-                }
-                if !item.prompt.isEmpty {
-                    Text(verbatim:item.prompt).textSelection(.enabled).lineSpacing(2)
-                }
-            }.padding(11).background(accent.opacity(0.115),in:RoundedRectangle(cornerRadius:14))
-                .frame(maxWidth:.infinity,alignment:.trailing).padding(.leading,13)
+            if !item.local {
+                requestBubble(item)
+            }
             if let error = item.issue {
                 Text(error).foregroundStyle(.orange).textSelection(.enabled)
                 Button("重新编辑") { session.restore(item); focused = true }.disabled(session.importing || session.capturing)
             }
-            if let reply = item.reply {
-                HStack(spacing:6) {
-                    Label(item.model,systemImage:"sparkles").font(.callout.bold()).foregroundStyle(accent)
-                    if item.template.isBlank {
-                        Text(item.template.title).font(.caption).foregroundStyle(.secondary).fixedSize()
-                    }
-                }
-                if !reply.message.isEmpty { Text(verbatim:reply.message).textSelection(.enabled).lineSpacing(3) }
-                if item.template == .blank {
-                    HStack(spacing:12) {
-                        Button("复制回复") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(reply.message, forType:.string)
-                        }
-                        Button("用原文绘图…") {
-                            session.restore(item, as:.drawing)
-                            focused = true
-                        }
-                        .disabled(session.busy || session.importing || session.capturing ||
-                                  session.hasContent || session.waitingForSelection)
-                        .help("把原始消息及附件放回输入框并切换到空白绘图，确认后再发送")
-                    }.buttonStyle(.link).font(.callout)
-                }
-                if let preview = item.preview {
-                    draft(item,reply:reply,preview:preview)
-                } else if !reply.nodes.isEmpty && !session.busy, let canvas {
-                    Button("重新绘制预览") { session.restyle(item,as:reply.layout ?? .flow,on:canvas) }
-                }
-            }
+            if let reply = item.reply { answer(item,reply:reply) }
         }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+
+    private func requestBubble(_ item: CodexChatSession.Message) -> some View {
+        VStack(alignment:.trailing,spacing:7) {
+            if let ref = item.reference {
+                Button { if let canvas { session.locate(ref.stamp,on:canvas) } } label: {
+                    Label("引用 \(ref.count) 项" + (item.withSnapshot ? "与截图" : ""),systemImage:"scope")
+                        .font(.caption)
+                }.buttonStyle(.link).help("定位引用的原图")
+            }
+            if !item.images.isEmpty {
+                CodexImagesRow(images:item.images,enlarge:{ enlarged = PresentedImage(image:$0) })
+            }
+            if !item.prompt.isEmpty {
+                Text(verbatim:item.prompt).textSelection(.enabled).lineSpacing(2)
+            }
+        }.padding(11).background(accent.opacity(0.115),in:RoundedRectangle(cornerRadius:14))
+            .frame(maxWidth:.infinity,alignment:.trailing).padding(.leading,13)
+    }
+
+    @ViewBuilder
+    private func answer(_ item: CodexChatSession.Message, reply: CodexDiagram) -> some View {
+        HStack(spacing:6) {
+            Label(item.model,systemImage:"sparkles").font(.callout.bold()).foregroundStyle(accent)
+            if item.template.isBlank {
+                Text(item.template.title).font(.caption).foregroundStyle(.secondary).fixedSize()
+            }
+        }
+        if let chart = item.mermaid {
+            if !chart.summary.isEmpty { Text(verbatim:chart.summary).textSelection(.enabled).lineSpacing(3) }
+            DisclosureGroup("Mermaid 源码") {
+                Text(verbatim:chart.source).font(.system(.caption,design:.monospaced)).textSelection(.enabled)
+            }.font(.caption).foregroundStyle(.secondary)
+        } else if !reply.message.isEmpty { Text(verbatim:reply.message).textSelection(.enabled).lineSpacing(3) }
+        if item.template == .blank {
+            HStack(spacing:12) {
+                Button("复制回复") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(reply.message, forType:.string)
+                }
+                Button("用原文绘图…") {
+                    session.restore(item, as:.drawing)
+                    focused = true
+                }
+                .disabled(session.busy || session.importing || session.capturing ||
+                          session.hasContent || session.waitingForSelection)
+                .help("把原始消息及附件放回输入框并切换到空白绘图，确认后再发送")
+            }.buttonStyle(.link).font(.callout)
+        }
+        if let preview = item.preview {
+            draft(item,reply:reply,preview:preview)
+        } else if (!reply.nodes.isEmpty || item.mermaid != nil) && !session.busy, let canvas {
+            Button("重新绘制预览") { session.redraw(item,as:reply.layout ?? .flow,on:canvas) }
+        }
     }
 
     @ViewBuilder
@@ -230,18 +244,20 @@ struct CodexChatView: View {
                 }
         }.buttonStyle(.plain).help("放大预览")
         HStack(spacing:6) {
-            if let canvas {
+            if item.mermaid != nil {
+                Label("可编辑流程图",systemImage:"square.on.square.dashed").foregroundStyle(.secondary)
+            } else if let canvas {
                 Menu {
                     Text("仅在本机重新排版，不调用模型")
                     ForEach(CodexStyle.recipes) { style in
-                        Button { session.restyle(item,as:style,on:canvas) } label: {
+                        Button { session.redraw(item,as:style,on:canvas) } label: {
                             Label(style.title,systemImage:item.style == style ? "checkmark" : style.symbol)
                         }
                     }
                     Divider()
                     Menu("配色 · " + item.palette.title) {
                         ForEach(CodexPalette.allCases) { palette in
-                            Button { session.restyle(item,as:item.style,palette:palette,on:canvas) } label: {
+                            Button { session.redraw(item,as:item.style,palette:palette,on:canvas) } label: {
                                 Label(palette.title,systemImage:item.palette == palette ? "checkmark" : palette.symbol)
                             }
                         }
@@ -250,7 +266,9 @@ struct CodexChatView: View {
                     .menuStyle(.borderlessButton).fixedSize().disabled(session.busy).help("在本机切换这张图的风格")
             }
             Spacer(minLength:0)
-            Text("\(reply.nodes.count) 节点 · \(reply.edges.count) 连线").lineLimit(1).foregroundStyle(.secondary)
+            if item.mermaid == nil {
+                Text("\(reply.nodes.count) 节点 · \(reply.edges.count) 连线").lineLimit(1).foregroundStyle(.secondary)
+            }
             Button { preview.save() } label: { Image(systemName:"square.and.arrow.down") }
                 .buttonStyle(.plain).help("另存为 .excalidraw 文件")
         }.font(.caption)

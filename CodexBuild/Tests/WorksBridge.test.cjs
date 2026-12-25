@@ -72,6 +72,19 @@ test('DSH receives a tool-free turn, only final text is decoded', async () => {
   assert.equal(decodeAnswer('你好').message,'你好')
 })
 
+test('blank drawing asks for nodes and forwards Mermaid decisions intact to Swift', async () => {
+  const reply = '预览\n```mermaid\nflowchart BT\n A{继续？} --> B[完成]\n```'
+  const llm = {async *stream(options) {
+    const text = options.messages[0].content[0].text
+    assert.match(text,/JSON Schema/)
+    assert.match(text,/nonempty nodes/)
+    assert.doesNotMatch(text,/empty nodes, edges and groups/)
+    yield {type:'text-delta',text:reply}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }}
+  assert.equal(await generate({llm},{...request,operation:'drawing'},await menu()),reply)
+})
+
 test('verbatim sends exactly the author text, with no schema, wrapper or hidden messages', async () => {
   const prompt = '  \n\t{"message":"🌿"}\n  说明 e\u0301\r\n   '
   const literal = '  [42]\n{"nodes":[],"edges":[]}\n'

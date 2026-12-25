@@ -1,9 +1,14 @@
-ExcalidrawZ Codex 2.7.2   ·   Apple Silicon   ·   macOS 15 或更高版本
+ExcalidrawZ Codex 2.7.3   ·   Apple Silicon   ·   macOS 15 或更高版本
 
 安装与升级
-先退出旧版 ExcalidrawZ Codex，再将本镜像里的 ExcalidrawZ Codex 拖到 Applications。
+退出会清空聊天。请先复制需要保留的回复，再退出旧版，将本镜像里的 ExcalidrawZ Codex 拖到 Applications。
 升级时仅替换同名应用。这个版本沿用 Codex 版自己的本地资料库，和原版 ExcalidrawZ 分开。
 样例请先复制到可写目录再编辑。直接打开现有 .excalidraw 文件时，修改会保存回原文件。
+
+2.7.3 空白绘图预览
+模型返回 Mermaid 流程图时，聊天栏会折叠源码并生成预览。点击预览可放大，点「插入画布」后可逐项编辑。
+要复用旧回复，选「空白绘图」，不加附件，粘贴一个完整的 flowchart 或 graph 代码块。
+点「本地预览 Mermaid」即可离线转换。发送箭头仍会向模型发送消息。转换失败时可重新编辑，画布保持原样。
 
 2.7.2 空白模板
 在 Codex 或滴普 Works 聊天栏顶部点「空白模板」，即可原文直发。点击输入框下方的眼睛预览本次发送内容。

@@ -99,6 +99,12 @@ struct CodexComposer: View {
                     CodexPromptEditor(text:$session.input,focused:$focused,height:$inputHeight,
                                       addImages:session.add,submit:send).frame(height:inputHeight)
                 }
+                if let canvas, session.pastedChart != nil {
+                    Button { session.previewLocally(on:canvas) } label: {
+                        Label("本地预览 Mermaid",systemImage:"eye")
+                    }.buttonStyle(.link).disabled(session.busy || session.importing || session.capturing)
+                        .help("直接生成可编辑预览，不发送给模型")
+                }
                 attachments
                 Divider()
                 HStack(spacing:8) {

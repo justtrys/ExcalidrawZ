@@ -274,6 +274,50 @@ enum CanvasSmoke {
                 session.restore(raw)
                 try require(connection.template == .blank && session.input == text,"retry restores original mode and text")
                 session.clear()
+                session.choose(.drawing)
+                session.input = "预览分层架构"
+                session.send(runtime:cli,canvas:canvas,model:model)
+                try await waitFor { !session.busy }
+                guard let chart = session.messages.last, let preview = chart.preview, let source = chart.mermaid else {
+                    throw CodexIssue.problem(session.messages.last?.issue ?? "missing Mermaid preview")
+                }
+                try require(try await elements().isEmpty,"Mermaid preview leaves canvas untouched")
+                try render("mermaid")
+                try preview.drawingData().write(to:dir.appendingPathComponent("mermaid.excalidraw"))
+                try preview.image.tiffRepresentation?.write(to:dir.appendingPathComponent("mermaid.tiff"))
+                session.apply(chart,canvas:canvas,replace:false)
+                try await waitFor { !session.busy }
+                try await Task.sleep(nanoseconds:500_000_000)
+                let chartItems = try await elements()
+                let labels = chartItems.compactMap { $0["text"] as? String }.joined(separator:" ")
+                let links = chartItems.filter { $0["type"] as? String == "arrow" }
+                try require(["服务入口","Library Services","借阅服务","Book Inventory","读者登记","馆藏盘点"]
+                    .allSatisfy { labels.contains($0) } && labels.contains("图书馆读者服务\nReaders") &&
+                    !labels.contains("<br") && !labels.contains("<b>"),
+                    "nested groups and Chinese multiline labels inserted as editable text")
+                try require(links.count == 6 && links.allSatisfy { $0["startBinding"] is [String:Any] && $0["endBinding"] is [String:Any] },
+                            "Mermaid group and node arrows retain both bindings")
+                try await core.performUndo()
+                try await Task.sleep(nanoseconds:500_000_000)
+                try require(try await elements().isEmpty,"one undo removes the complete Mermaid insertion")
+                session.input = source.source
+                try render("mermaid-paste")
+                session.previewLocally(on:canvas)
+                try await waitFor { !session.busy }
+                try require(session.messages.last?.local == true && session.messages.last?.preview != nil &&
+                            CodexChatSession.history(session.messages,for:cli).isEmpty,"pasted flowchart gets private local preview")
+                session.input = "flowchart TD\nA[未完成"
+                session.previewLocally(on:canvas)
+                try await waitFor { !session.busy }
+                let stillEmpty = try await elements().isEmpty
+                try require(session.messages.last?.issue != nil && session.messages.last?.preview == nil && stillEmpty,
+                            "invalid flowchart is recoverable and never applied")
+                session.input = "flowchart LR\n" + (1...49).map { "N\($0)[节点\($0)]" }.joined(separator:"\n")
+                session.previewLocally(on:canvas)
+                try await waitFor { !session.busy }
+                try require(session.messages.last?.issue?.contains("48") == true && session.messages.last?.preview == nil,
+                            "oversized flowchart cannot enter the preview")
+                session.clear()
                 session.choose(.styled(.auto))
             }
             let prefs = AIChatPreferences.shared
@@ -421,12 +465,12 @@ enum CanvasSmoke {
                         peers.allSatisfy { CodexChatSession.history(session.messages,for:$0).isEmpty },
                         "unrelated runtime or Works provider never receives the previous turn")
             try render("conversation")
-            session.restyle(first,as:.timeline,on:canvas)
+            session.redraw(first,as:.timeline,on:canvas)
             try await waitFor { !session.busy }
             try require(session.messages.last?.style == .timeline && (session.messages.last?.preview?.elements ?? "") != preview.elements,
                         "restyle preview without a model call")
             try require(try await elements().isEmpty,"changing style does not edit canvas")
-            session.restyle(first,as:.flow,on:canvas)
+            session.redraw(first,as:.flow,on:canvas)
             try await waitFor { !session.busy }
             try preview.image.tiffRepresentation?.write(to:dir.appendingPathComponent("diagram.tiff"))
             try preview.elements.write(to:dir.appendingPathComponent("preview.json"),atomically:true,encoding:.utf8)

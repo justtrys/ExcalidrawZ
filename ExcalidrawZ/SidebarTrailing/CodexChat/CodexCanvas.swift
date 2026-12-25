@@ -195,15 +195,57 @@ struct CodexCanvas {
 
     func preview(_ draft: CodexDiagram, style: CodexStyle = .auto, palette: CodexPalette = .studio) async throws -> Preview {
         let shapes = try await Self.shapeJSON(draft, style: style, palette: palette)
+        return try await render(shapeJSON:shapes, dense:(style == .auto ? draft.layout ?? .flow : style).isTriptych,
+                                scale:min(1.5, 6.0 / sqrt(Double(max(draft.nodes.count,1)))))
+    }
+
+    func preview(_ chart: CodexMermaid) async throws -> Preview {
+        try await render(definition:chart.definition(), dense:false, scale:1.5)
+    }
+
+    private func render(shapeJSON:String = "", definition:String = "", dense:Bool, scale:Double) async throws -> Preview {
         try Task.checkCancellation()
         let core = try editor()
         let data = try await core.webView.callAsyncJavaScript("""
             const h = window.excalidrawZHelper;
             if (h.currentFileId !== target) return null;
-            const shapes = JSON.parse(shapeJSON);
-            for (const shape of shapes) if (shape.groupIds)
-                shape.groupIds = shape.groupIds.map(id => prefix+id);
-            const elements = h.createElements(shapes, {regenerateIds:true});
+            let elements, exportScale = scale;
+            if (definition) {
+                let converted;
+                try {
+                    converted = await h.mermaidToElements(definition, {
+                        regenerateIds:true,
+                        mermaidConfig:{securityLevel:"strict", maxEdges:72, maxTextSize:8000,
+                            suppressErrorRendering:true, flowchart:{curve:"linear",nodeSpacing:50,rankSpacing:70}}
+                    });
+                } catch (_) { return "syntax"; }
+                if (h.currentFileId !== target) return null;
+                elements = converted.elements;
+                if (Object.keys(converted.files || {}).length || !elements.length ||
+                    elements.some(e => !["rectangle","diamond","ellipse","arrow","text","line"].includes(e.type)
+                        || e.link || e.fileId || e.isDeleted ||
+                        ![e.x,e.y,e.width,e.height].every(v => Number.isFinite(v) && Math.abs(v)<50000))) return "invalid";
+                const shapes = elements.filter(e => e.type !== "text" && e.type !== "arrow" && e.type !== "line");
+                const arrows = elements.filter(e => e.type === "arrow" || e.type === "line");
+                if (!shapes.length || shapes.length > 48 || arrows.length > 72 || elements.length > 240) return "size";
+                for (const e of elements) {
+                    if (e.groupIds) e.groupIds = e.groupIds.map(id => prefix+id);
+                    if (e.type === "text") {
+                        for (const key of ["text","originalText"]) {
+                            // The converter can wrap immediately before a literal break.
+                            if (e[key]) e[key] = e[key].replace(/\\n*<br *\\/?>\\n*/gi,"\\n");
+                        }
+                    }
+                }
+                const span = (p,s) => Math.max(...elements.map(e => e[p]+Math.abs(e[s]))) -
+                                      Math.min(...elements.map(e => e[p]));
+                exportScale = Math.min(scale, 3600/Math.max(span("x","width"),span("y","height"),1));
+            } else {
+                const shapes = JSON.parse(shapeJSON);
+                for (const shape of shapes) if (shape.groupIds)
+                    shape.groupIds = shape.groupIds.map(id => prefix+id);
+                elements = h.createElements(shapes, {regenerateIds:true});
+            }
             if (!elements.length) return null;
             if (dense) {
                 // The editor uses normalized path length for bound text. The
@@ -252,14 +294,17 @@ struct CodexCanvas {
                 }
             }
             const exported = await h.exportElementsToBlob(elements, {}, {
-              viewBackgroundColor:"#ffffff", withBackground:true, exportScale:scale
+              viewBackgroundColor:"#ffffff", withBackground:true, exportScale
             });
             return { png:exported.blobData, elements:JSON.stringify(elements) };
-            """, arguments: ["target":fileID,"shapeJSON":shapes,"prefix":UUID().uuidString,
-                            "dense":(style == .auto ? draft.layout ?? .flow : style).isTriptych,
-                            "scale":min(1.5, 6.0 / sqrt(Double(max(draft.nodes.count,1))))], contentWorld: .page)
+            """, arguments: ["target":fileID,"shapeJSON":shapeJSON,"prefix":UUID().uuidString,
+                            "definition":definition,"dense":dense,"scale":scale], contentWorld: .page)
         try Task.checkCancellation()
         _ = try editor()
+        if let problem = data as? String {
+            throw CodexIssue.problem(problem == "size" ? "请将图分成每张最多 48 个节点、72 条连线。" :
+                "无法将 Mermaid 转成可编辑图形。请检查流程图语法，或重新生成。画布未更改。")
+        }
         guard let result = data as? [String:String], let encoded = result["png"],
               let bytes = Data(base64Encoded: encoded), let image = NSImage(data: bytes),
               let elements = result["elements"] else {

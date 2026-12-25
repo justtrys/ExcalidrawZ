@@ -1,4 +1,4 @@
-# ExcalidrawZ Codex 2.7.2
+# ExcalidrawZ Codex 2.7.3
 
 这是基于上游 `v2.5.1` 的独立 macOS 构建。点画布右侧的星光按钮即可使用 Codex 或滴普 Works。原版内置 AI 的服务和授权流程保持不变。升级时先退出旧版 **ExcalidrawZ Codex**，替换同名应用即可。资料库与此前的 Codex 版共用，和原版分开。
 
@@ -12,6 +12,14 @@
 ![常用布局在 ExcalidrawZ 中的实际渲染结果](StyleGallery.png)
 
 </details>
+
+## 2.7.3 空白绘图预览
+
+「空白绘图」会要求 Codex 和滴普 Works 把图形写入节点和连线。如果回复中只有一个 Mermaid 流程图，聊天栏会保留说明、折叠源码并在本机生成可编辑预览。点击「插入画布」才会写入，可用 ⌘Z 一次撤销。也可以放大查看或另存为 .excalidraw。
+
+**退出旧版前请先复制需要保留的回复。** 在新版切到「空白绘图」，不带附件粘贴完整流程图，点「本地预览 Mermaid」即可转换，无需调用模型。点发送箭头仍会发给所选模型。「空白模板 · 原文直发」继续按原文显示。
+
+支持单个 `flowchart` 或 `graph`，可以是纯源码或带说明的 Markdown 代码块，最多 8,000 字、48 个图形（含分组）和 72 条连线。转换器保留 Mermaid 布局，支持嵌套分组和标签换行。链接、外部资源和初始化指令会被拒绝。转换失败时可检查源码并重新编辑。切换风格和配色仅适用于结构化节点预览。
 
 ## 2.7.2 空白模板
 
@@ -81,7 +89,7 @@ bash CodexBuild/package.sh
 - `prepare.py` 在 `.build/native` 中准备 SwiftPM 的临时源码及依赖，生成 Core Data 声明和本地化代码。编译时使用 `CODEX_DESKTOP`。上游 Xcode 默认配置保持原样。
 - `bundle.py` 先验证原版签名和版本，从中取用相匹配的 Web 编辑器、编译后的资源目录、模型和本地化资源。主程序从本分支源码编译，原版程序和服务密钥不会复制。仓库中没有签名证书、登录文件及原版应用资源包。
 - 打包时在编辑器副本里为加载动画帧等待增加隐藏窗口检查，并为主画布增加按 ID 传递选区的入口。构建脚本会核对版本和两处替换位置。屏幕批注仍然接收原始图形，原版应用的资源保持原样。
-- `package.sh` 生成本机架构的 `.build/ExcalidrawZ-Codex-2.7.2-arm64.dmg` 和 SHA-256 校验文件，校验镜像后只读挂载并检查签名、程序内容、样例文件及 Applications 链接。
+- `package.sh` 生成本机架构的 `.build/ExcalidrawZ-Codex-2.7.3-arm64.dmg` 和 SHA-256 校验文件，校验镜像后只读挂载并检查签名、程序内容、样例文件及 Applications 链接。
 
 独立版本使用 ad hoc 签名，未做 Apple 公证。它使用单独的 Bundle ID 和 `~/Library/Application Support/ExcalidrawZ Codex` 资料库。原版文件请用“打开”直接打开，或先导出为 `.excalidraw`。未配置原版的 iCloud、商店、自动更新、在线协作及第三方云服务凭据，不包含 Quick Look 扩展。本地编辑器端口为 18487，可选 MCP 服务的默认端口为 18490。使用 Codex 侧栏不需要开启 MCP。
 

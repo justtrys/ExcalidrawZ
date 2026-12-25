@@ -5,6 +5,43 @@ import UniformTypeIdentifiers
 
 @main
 enum RuntimeTests {
+    private static func drawingResponses(_ runtime: CodexRuntime) throws {
+        let chart = "flowchart BT\n  A{通过？} --> B[\"借阅 / 归还<br/><b>Example</b>\"]"
+        let response = "架构图：\r\n  ```Mermaid\r\n\(chart)\r\n  ```\r\n请核对。"
+        let wire = CodexRuntime.WorksRequest(runtime:runtime,prompt:chart,imageCount:0,template:.drawing)
+        precondition(wire.operation == "drawing" && wire.schema == CodexDiagram.schema)
+        let text = try CodexRuntime.response(Data(response.utf8),template:.drawing)
+        let raw = try CodexRuntime.response(Data(response.utf8),template:.blank)
+        precondition(raw.message.utf8.elementsEqual(response.utf8) && raw.nodes.isEmpty)
+        let wrapped = try CodexRuntime.response(JSONEncoder().encode(text),template:.drawing)
+        precondition(text == wrapped)
+        guard let parsed = CodexMermaid(wrapped.message) else { fatalError("missing chart") }
+        let definition = try parsed.definition()
+        precondition(parsed.summary == "架构图：\n请核对。" && parsed.source == chart)
+        precondition(definition.contains("归还<br/>Example") && definition.contains("A{通过？}"))
+        precondition(CodexMermaid("graph LR; A --> B") != nil)
+        precondition(CodexMermaid("说明中提到 flowchart TD") == nil)
+        precondition(CodexMermaid("```mermaid\nflowchart LR\nA --> B") == nil)
+        precondition(CodexMermaid(response + "\n" + response) == nil)
+        precondition(CodexMermaid("```js\n" + chart + "\n```") == nil)
+        for forbidden in ["click A callback", "%%{init: {}}%%", "B[\"<img src=x>\"]", "A@{img: 'x'}",
+                          "style A fill:url(x)", "click A \"https://example.invalid\""] {
+            let input = CodexMermaid("graph LR\n A-->B\n"+forbidden)!
+            precondition((try? input.definition()) == nil)
+        }
+        let example = CodexStyle.flow.exampleDiagram
+        let json = String(decoding:try JSONEncoder().encode(example),as:UTF8.self)
+        let fenced = "```json\n"+json+"\n```"
+        let embedded = CodexDiagram(message:fenced,nodes:[],edges:[])
+        for data in [Data(json.utf8),Data(fenced.utf8),try JSONEncoder().encode(embedded)] {
+            let valid = try CodexRuntime.response(data,template:.drawing)
+            precondition(valid == example)
+        }
+        let bad = #"{"message":"bad","nodes":[],"edges":[{"from":"a","to":"b","label":""}]}"#
+        precondition((try? CodexRuntime.response(Data(bad.utf8),template:.drawing)) == nil)
+        print("PASS blank drawing supports wrapped and direct Mermaid or JSON, preserves raw replies, blocks active markup")
+    }
+
     @MainActor
     static func main() async throws {
         setbuf(stdout,nil)
@@ -84,15 +121,16 @@ enum RuntimeTests {
         for excluded in ["hidden-setting","prior-question","Choose layout","Selected style","Visual preferences"] {
             precondition(!drawBody.contains(excluded))
         }
-        let worksWire = CodexRuntime.WorksRequest(runtime:runtime,prompt:originalText,imageCount:1,verbatim:true)
+        let worksWire = CodexRuntime.WorksRequest(runtime:runtime,prompt:originalText,imageCount:1,template:.blank)
         let fields = try JSONSerialization.jsonObject(with:JSONEncoder().encode(worksWire)) as! [String:Any]
         precondition(fields["schema"] == nil && fields["operation"] as? String == "verbatim")
         precondition((fields["prompt"] as! String).utf8.elementsEqual(originalText.utf8))
-        let structured = CodexRuntime.WorksRequest(runtime:runtime,prompt:drawBody,imageCount:0,verbatim:false)
+        let structured = CodexRuntime.WorksRequest(runtime:runtime,prompt:drawBody,imageCount:0,template:.styled(.auto))
         precondition(structured.operation == "generate" && structured.schema == CodexDiagram.schema)
-        precondition((try? CodexRuntime.response(Data("  ".utf8),verbatim:true)) == nil)
-        precondition((try? CodexRuntime.response(Data(repeating:65,count:128001),verbatim:true)) == nil)
+        precondition((try? CodexRuntime.response(Data("  ".utf8),template:.blank)) == nil)
+        precondition((try? CodexRuntime.response(Data(repeating:65,count:128001),template:.blank)) == nil)
         print("PASS exact raw Codex stdin, Works request, explicit selection, literal JSON and style-free drawing")
+        try drawingResponses(runtime)
 
         let cli = CodexRuntime(executable:URL(fileURLWithPath:"CodexBuild/Tests/mock-codex").path)
         let catalog = try await cli.catalog()

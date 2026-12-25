@@ -27,7 +27,49 @@ if [ "$structured" = no ]; then
     if [ ! -s "$2" ]; then printf '%s' 'image only' > "$2"; fi
     exit 0
 fi
-if grep -q 'Current request: 给上一版' ; then
+prompt="$(cat)"
+if [[ "$prompt" == *"预览分层架构"* ]]; then
+cat >"$2" <<'CHART'
+图书馆服务架构分为四层。
+
+```mermaid
+flowchart BT
+  subgraph APP["服务入口"]
+    direction LR
+    W["图书馆读者服务<br/><b>Readers</b>"]
+    S["借阅 / 归还<br/><b>Loans</b>"]
+    SC["图书管理员 · 馆藏工作台<br/><b>Catalog</b>"]
+  end
+  subgraph LIB["Library Services"]
+    direction TB
+    subgraph DESK["借阅服务"]
+      direction LR
+      A1["读者登记"]
+      A2["预约借书"]
+      A3["借阅续期"]
+      A4["跨馆调阅"]
+    end
+    subgraph STOCK["Book Inventory"]
+      direction LR
+      B1["新书入库"]
+      B2["分类编目"]
+      B3["书架定位"]
+      B4["馆藏盘点"]
+    end
+    INF["统一检索 (共享)"]
+  end
+  R["自助终端"]
+  D["书目索引"]
+  DB["馆藏数据库"]
+  LIB --> W
+  LIB --> S
+  LIB --> SC
+  LIB --> R
+  DB --> D
+  D --> LIB
+```
+CHART
+elif [[ "$prompt" == *"Current request: 给上一版"* ]]; then
 cat >"$2" <<'JSON'
 {"message":"保留成功路径，并添加了支付失败后的取消订单分支。","nodes":[{"id":"1","label":"下单","shape":"ellipse","color":"blue","column":0,"row":0},{"id":"2","label":"支付","shape":"diamond","color":"violet","column":1,"row":0},{"id":"3","label":"发货","shape":"rectangle","color":"blue","column":2,"row":0},{"id":"4","label":"签收","shape":"ellipse","color":"green","column":3,"row":0},{"id":"5","label":"取消订单","shape":"ellipse","color":"pink","column":1,"row":1}],"edges":[{"from":"1","to":"2","label":""},{"from":"2","to":"3","label":"成功"},{"from":"3","to":"4","label":""},{"from":"2","to":"5","label":"失败"}]}
 JSON
