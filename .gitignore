@@ -109,6 +109,8 @@ ExcalidrawZ/SidebarTrailing/AIChat/**/*.json
 ExcalidrawZ/SidebarTrailing/AIChat/Prompts/
 ExcalidrawZ/Utils/MCP/Optimized/Resources/
 scripts/
+# Shared renderer and offline CLI are reviewed product sources.
+!/CodexBuild/Skills/excalidraw-explainer/scripts/
 Resources/scripts/
 Resources/scripts/**
 /ASO

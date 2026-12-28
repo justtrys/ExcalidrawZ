@@ -1,0 +1,95 @@
+{
+  "layout": "experiment",
+  "title": "聊天里有图稿，为什么不能上画布？",
+  "subtitle": "先确认输出模式，再检查图稿与预览。每一行只验证一个现象。",
+  "message": "这是一张排查表。仅凭源码截图还不能确定哪个环节出了问题。",
+  "groups": [
+    "看到什么",
+    "先检查什么",
+    "怎么验证"
+  ],
+  "nodes": [
+    {
+      "id": "a",
+      "label": "只见源码",
+      "detail": "",
+      "shape": "rectangle",
+      "color": "orange",
+      "column": 0,
+      "row": 0
+    },
+    {
+      "id": "b",
+      "label": "是否在原文模式",
+      "detail": "",
+      "shape": "rectangle",
+      "color": "gray",
+      "column": 1,
+      "row": 0
+    },
+    {
+      "id": "c",
+      "label": "切换空白绘图",
+      "detail": "用同一份输入",
+      "shape": "rectangle",
+      "color": "gray",
+      "column": 2,
+      "row": 0
+    },
+    {
+      "id": "d",
+      "label": "无法转换",
+      "detail": "",
+      "shape": "rectangle",
+      "color": "orange",
+      "column": 0,
+      "row": 1
+    },
+    {
+      "id": "e",
+      "label": "代码块是否完整",
+      "detail": "",
+      "shape": "rectangle",
+      "color": "gray",
+      "column": 1,
+      "row": 1
+    },
+    {
+      "id": "f",
+      "label": "本地预览单个流程图",
+      "detail": "",
+      "shape": "rectangle",
+      "color": "gray",
+      "column": 2,
+      "row": 1
+    },
+    {
+      "id": "g",
+      "label": "有图但不能替换",
+      "detail": "",
+      "shape": "rectangle",
+      "color": "orange",
+      "column": 0,
+      "row": 2
+    },
+    {
+      "id": "h",
+      "label": "选区有外部连线吗",
+      "detail": "",
+      "shape": "rectangle",
+      "color": "gray",
+      "column": 1,
+      "row": 2
+    },
+    {
+      "id": "i",
+      "label": "试在旁边新增",
+      "detail": "保留原选区",
+      "shape": "rectangle",
+      "color": "gray",
+      "column": 2,
+      "row": 2
+    }
+  ],
+  "edges": []
+}

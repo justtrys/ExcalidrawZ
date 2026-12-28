@@ -1,0 +1,94 @@
+{
+  "layout": "architecture",
+  "title": "两个入口共用哪些服务？",
+  "subtitle": "两个入口都能查书，只有馆员工作台可以登记入库。",
+  "message": "从两个入口向下看，检索是共享服务，入库是馆员的专用路径。",
+  "groups": [
+    "使用入口",
+    "图书服务",
+    "数据存储"
+  ],
+  "nodes": [
+    {
+      "id": "a",
+      "label": "读者网页",
+      "detail": "",
+      "shape": "rectangle",
+      "color": "blue",
+      "column": 0,
+      "row": 0
+    },
+    {
+      "id": "b",
+      "label": "馆员工作台",
+      "detail": "",
+      "shape": "rectangle",
+      "color": "blue",
+      "column": 1,
+      "row": 0
+    },
+    {
+      "id": "s",
+      "label": "检索服务",
+      "detail": "共享",
+      "shape": "rectangle",
+      "color": "violet",
+      "column": 0,
+      "row": 1
+    },
+    {
+      "id": "i",
+      "label": "登记入库",
+      "detail": "仅馆员",
+      "shape": "rectangle",
+      "color": "orange",
+      "column": 1,
+      "row": 1
+    },
+    {
+      "id": "db",
+      "label": "书目索引",
+      "detail": "",
+      "shape": "rectangle",
+      "color": "gray",
+      "column": 0,
+      "row": 2
+    },
+    {
+      "id": "inv",
+      "label": "库存记录",
+      "detail": "",
+      "shape": "rectangle",
+      "color": "gray",
+      "column": 1,
+      "row": 2
+    }
+  ],
+  "edges": [
+    {
+      "from": "a",
+      "to": "s",
+      "label": ""
+    },
+    {
+      "from": "b",
+      "to": "s",
+      "label": ""
+    },
+    {
+      "from": "b",
+      "to": "i",
+      "label": ""
+    },
+    {
+      "from": "s",
+      "to": "db",
+      "label": "查阅"
+    },
+    {
+      "from": "i",
+      "to": "inv",
+      "label": "写入"
+    }
+  ]
+}

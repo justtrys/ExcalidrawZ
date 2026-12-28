@@ -1,0 +1,88 @@
+{
+  "layout": "swimlane",
+  "title": "导入后，还能单独改一个框吗？",
+  "subtitle": "同一张流程图，决定编辑范围的是画布里保存的对象。",
+  "message": "沿两行对照导入方式，再看各自能修改什么。",
+  "groups": [
+    "作为图片",
+    "作为图元"
+  ],
+  "nodes": [
+    {
+      "id": "a",
+      "label": "订单流程图",
+      "detail": "",
+      "shape": "rectangle",
+      "color": "blue",
+      "column": 0,
+      "row": 0
+    },
+    {
+      "id": "b",
+      "label": "一张位图",
+      "detail": "",
+      "shape": "rectangle",
+      "color": "orange",
+      "column": 1,
+      "row": 0
+    },
+    {
+      "id": "c",
+      "label": "整体缩放",
+      "detail": "框内文字不可直改",
+      "shape": "rectangle",
+      "color": "gray",
+      "column": 2,
+      "row": 0
+    },
+    {
+      "id": "d",
+      "label": "订单流程图",
+      "detail": "",
+      "shape": "rectangle",
+      "color": "blue",
+      "column": 0,
+      "row": 1
+    },
+    {
+      "id": "e",
+      "label": "节点与连线",
+      "detail": "",
+      "shape": "rectangle",
+      "color": "orange",
+      "column": 1,
+      "row": 1
+    },
+    {
+      "id": "f",
+      "label": "单独改字",
+      "detail": "移动框时带动连线",
+      "shape": "rectangle",
+      "color": "green",
+      "column": 2,
+      "row": 1
+    }
+  ],
+  "edges": [
+    {
+      "from": "a",
+      "to": "b",
+      "label": "粘贴截图"
+    },
+    {
+      "from": "b",
+      "to": "c",
+      "label": ""
+    },
+    {
+      "from": "d",
+      "to": "e",
+      "label": "原生导入"
+    },
+    {
+      "from": "e",
+      "to": "f",
+      "label": ""
+    }
+  ]
+}

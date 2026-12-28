@@ -1,0 +1,4 @@
+interface:
+  display_name: "Excalidraw 技术讲解白板"
+  short_description: "用可编辑白板讲清技术机制、方案差异、架构依赖与耗时证据"
+  default_prompt: "用 $excalidraw-explainer 把这段材料画成一张可以直接编辑的技术讲解白板。"

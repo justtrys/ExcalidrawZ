@@ -1,0 +1,28 @@
+{
+  "layout": "timeline",
+  "title": "两项独立查询并行后，要等多久？",
+  "subtitle": "教学假设 · 两项查询各用 3 s 和 4 s，同时开始，无额外开销。",
+  "message": "从发起到两项都完成，串行取和，并行取较长的一项。这是演示数据。",
+  "groups": [],
+  "nodes": [
+    {
+      "id": "a",
+      "label": "依次查询",
+      "detail": "7 s",
+      "shape": "rectangle",
+      "color": "gray",
+      "column": 0,
+      "row": 0
+    },
+    {
+      "id": "b",
+      "label": "同时查询",
+      "detail": "4 s",
+      "shape": "rectangle",
+      "color": "green",
+      "column": 0,
+      "row": 1
+    }
+  ],
+  "edges": []
+}
