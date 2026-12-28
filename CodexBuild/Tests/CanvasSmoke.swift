@@ -298,6 +298,14 @@ enum CanvasSmoke {
             _ = try await CodexGallery.shared.render(.init(style: .platform, palette: .studio), canvas: canvas)
             try render("welcome")
             try render("narrow",260,670)
+            try require(Bundle.main.url(forResource:"DirectorExample",withExtension:"png")
+                        .flatMap { NSImage(contentsOf:$0) } != nil,"director example bundled for What's New")
+            let guide = Bundle.main.url(forResource:"GettingStarted",withExtension:"txt")
+            let guideText = try guide.map { try String(contentsOf:$0,encoding:.utf8) } ?? ""
+            let appVersion = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""
+            try require(!appVersion.isEmpty && guideText.hasPrefix("ExcalidrawZ Codex " + appVersion + " "),
+                        "bundled guide matches the app version")
+            try shot(WhatsNewView(),"whats-new",720,720)
             try shot(CodexSettings(),"settings",576,534)
             try shot(CodexGallerySheet(template:.styled(.platform),canvas:canvas,use:{_,_,_ in}),"gallery",906,692)
             try shot(CodexGallerySheet(template:.blank,canvas:nil,use:{_,_,_ in}),"blank-sheet",906,565)

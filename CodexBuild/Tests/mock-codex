@@ -4,6 +4,11 @@ case "$1" in --version) echo codex-mock; exit 0;; login) exit 0;; esac
 if [ "$1" = "app-server" ]; then
     IFS= read -r first
     [[ "$first" = *'"initialize"'* ]] || exit 9
+    versionFile="$(dirname "$0")/expected-version"
+    if [[ -f "$versionFile" ]]; then
+        expected="$(cat "$versionFile")"
+        [[ "$first" = *"\"version\":\"$expected\""* ]] || exit 13
+    fi
     echo '{"id":1,"result":{"userAgent":"mock"}}'
     IFS= read -r ready
     [[ "$ready" = *'"initialized"'* ]] || exit 10

@@ -16,6 +16,16 @@ import AppKit
 struct WhatsNewSheetViewModifier: ViewModifier {
     @Environment(\.containerHorizontalSizeClass) var containerHorizontalSizeClass
     @AppStorage("WhatsNewLastBuild") var lastBuild = 0
+
+    private var currentBuild: Int {
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+#if os(macOS) && CODEX_DESKTOP
+        // The desktop package increments the first component, e.g. 124.0 → 125.0.
+        return Int(build.prefix { $0 != "." }) ?? 0
+#else
+        return Int(build) ?? 0
+#endif
+    }
     
     @EnvironmentObject private var migrationState: MigrationState
     
@@ -45,9 +55,7 @@ struct WhatsNewSheetViewModifier: ViewModifier {
 #endif
             }
             .sheet(isPresented: $isPresented) {
-                if let buildString = Bundle.main.infoDictionary!["CFBundleVersion"] as? String {
-                    lastBuild = (Int(buildString) ?? 0)
-                }
+                lastBuild = currentBuild
             } content: {
                 sheetContent()
             }
@@ -57,8 +65,7 @@ struct WhatsNewSheetViewModifier: ViewModifier {
 #if DEBUG
                     isPresented = true
 #endif
-                    if let buildString = Bundle.main.infoDictionary!["CFBundleVersion"] as? String,
-                       lastBuild < (Int(buildString) ?? 0) {
+                    if lastBuild < currentBuild {
                         isPresented = true
                     }
                 }
@@ -306,7 +313,13 @@ struct WhatsNewView: View {
         VStack(spacing: 0) {
 #if os(macOS)
             VStack(spacing: 6) {
+#if CODEX_DESKTOP
+                Text("ExcalidrawZ Codex " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Text("AI 绘图导演").font(.largeTitle.bold())
+#else
                 Text(.localizable(.whatsNewTitle)).font(.largeTitle)
+#endif
             }
 #endif
             VStack(spacing: 6) {
@@ -341,7 +354,19 @@ struct WhatsNewView: View {
 //#endif
 //                    }
 
+#if os(macOS) && CODEX_DESKTOP
+                    if let url = Bundle.main.url(forResource: "DirectorExample", withExtension: "png"),
+                       let sample = NSImage(contentsOf: url) {
+                        Image(nsImage: sample)
+                            .resizable().scaledToFit()
+                            .accessibilityLabel("缓存命中直接返回，未命中时查询数据库，再写入缓存。")
+                            .padding(16)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(.primary.opacity(0.1)))
+                    }
+#else
                     whatsNewCoverImage()
+#endif
 
                     featuresContent()
                 }
@@ -374,9 +399,19 @@ struct WhatsNewView: View {
                     }
                 }
 #else
-                HStack {
+                HStack(spacing: 16) {
+#if os(macOS) && CODEX_DESKTOP
+                    if let guide = Bundle.main.url(forResource: "GettingStarted", withExtension: "txt") {
+                        Button {
+                            NSWorkspace.shared.open(guide)
+                        } label: {
+                            Label("使用说明", systemImage: "book")
+                        }
+                        .buttonStyle(.link)
+                    }
+#else
                     communityLinks()
-                    
+#endif
                     Spacer()
                     if #available(macOS 13.0, iOS 16.0, *) {
                         NavigationLink(value: Route.allFeatures) {
@@ -391,6 +426,13 @@ struct WhatsNewView: View {
                         }
                         .buttonStyle(.link)
                     }
+#if os(macOS) && CODEX_DESKTOP
+                    if showContinue {
+                        Button("知道了") { dismiss() }
+                            .keyboardShortcut(.defaultAction)
+                            .buttonStyle(.borderedProminent)
+                    }
+#endif
                 }
 #endif
             }

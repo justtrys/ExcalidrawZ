@@ -18,6 +18,23 @@ import SFSafeSymbols
 extension WhatsNewView {
     @ViewBuilder
     func featuresContent() -> some View {
+#if os(macOS) && CODEX_DESKTOP
+        WhatsNewFeatureRow(
+            title: "告诉 AI 想讲清楚什么",
+            description: "点右侧星光按钮，选「绘图导演」。描述读者和问题，AI 会梳理主线、安排布局、突出重点。",
+            icon: Image(systemName: "movieclapper")
+        )
+        WhatsNewFeatureRow(
+            title: "在同一张图上继续改",
+            description: "点「调整」固定节点或更换重点。对比两版后再更新画布，按 ⌘Z 可整步撤销。",
+            icon: Image(systemName: "rectangle.split.2x1")
+        )
+        WhatsNewFeatureRow(
+            title: "保存后也能接着画",
+            description: "重新打开文件，框选整张导演图，点「引用选区」和「继续这张导演图」。",
+            icon: Image(systemName: "arrow.uturn.forward.circle")
+        )
+#else
         // 2.5.1. Archive this and the 2.5.0 recap separately in a future release.
         WhatsNewFeatureRow(
             title: .localizable(.whatsNewHEIFImagePasteTitle),
@@ -48,7 +65,7 @@ extension WhatsNewView {
                 .resizable()
                 .symbolRenderingMode(.hierarchical)
         }
-
+#endif
     }
 
     @ViewBuilder
@@ -61,6 +78,22 @@ extension WhatsNewView {
                     ) {
                         featuresContent()
                     }
+#if os(macOS) && CODEX_DESKTOP
+                    WhatsNewVersionSection(version: "2.7.3") {
+                        WhatsNewFeatureRow(
+                            title: "空白绘图支持 Mermaid 流程图",
+                            description: "在聊天栏预览流程图，插入画布后可编辑文字、图形和连线。",
+                            icon: Image(systemName: "arrow.triangle.branch")
+                        )
+                    }
+                    WhatsNewVersionSection(version: "2.5.1") {
+                        WhatsNewFeatureRow(
+                            title: .localizable(.whatsNewHEIFImagePasteTitle),
+                            description: .localizable(.whatsNewHEIFImagePasteDescription),
+                            icon: Image(systemName: "photo.badge.plus")
+                        )
+                    }
+#endif
                     WhatsNewVersionSection(version: "v2.4.1") {
                         WhatsNewFeatureRow(
                             title: .localizable(.whatsNewNativeColorPickerTitle),
@@ -656,7 +689,11 @@ extension WhatsNewView {
     private func changeLogLink() -> some View {
         Link(destination: URL(string: "https://github.com/chocoford/ExcalidrawZ/blob/main/CHANGELOG.md")!) {
             HStack(spacing: 2) {
+#if os(macOS) && CODEX_DESKTOP
+                Text("上游更新记录")
+#else
                 Text("Change Log")
+#endif
                 Image(systemSymbol: .arrowRight)
             }
         }

@@ -72,6 +72,21 @@ test("director reroutes a crowded return path without losing a dependency",()=>{
   const restored=JSON.parse(restoreDirectorJSON(JSON.stringify(scene.elements.map(e=>[e.id,e]))));
   assert.deepEqual(restored.plan.edges.map(e=>[e.from,e.to]).sort(),edges.map(e=>[e.from,e.to]).sort());
 });
+test("the packaged director example reopens as one editable decision and two paths",()=>{
+  const scene=JSON.parse(fs.readFileSync(path.join(__dirname,"../DirectorExample.excalidraw"),"utf8"));
+  assert.equal(scene.type,"excalidraw");
+  assert.deepEqual(scene.files,{});
+  assert.ok(scene.elements.every(e=>!e.isDeleted&&!e.link&&!e.locked));
+  const pairs=scene.elements.map(e=>[e.id,e]);
+  const {plan,roles}=JSON.parse(restoreDirectorJSON(JSON.stringify(pairs)));
+  assert.equal(Object.keys(roles).length,pairs.length);
+  const labels=new Map(plan.sections.flatMap(s=>s.nodes.map(n=>[n.id,n.label])));
+  assert.equal(labels.get(plan.focus),"缓存有效？");
+  assert.deepEqual(plan.edges.map(e=>[labels.get(e.from),e.label,labels.get(e.to)]),[
+    ["发起查询","","缓存有效？"],["缓存有效？","是","返回结果"],
+    ["缓存有效？","否","查询数据库"],["查询数据库","","写入缓存"],["写入缓存","","返回结果"]
+  ]);
+});
 test("director resumes from selected live labels, never the chat or stale text",()=>{
   for (const layout of ["flow","swimlane","experiment","architecture","timeline"]) {
     const p=sample(layout);

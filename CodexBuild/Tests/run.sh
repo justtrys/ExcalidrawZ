@@ -23,7 +23,7 @@ cp ExcalidrawZ/Resources/template.excalidraw '.build/QA/Codex Flow.excalidraw'
 fixtures="$(mktemp -d "${TMPDIR:-/tmp}/ExcalidrawZ-QA-XXXXXX")"
 cleanupQAInputs() {
     local file
-    for file in "$fixtures"/mock-codex "$fixtures"/*.plan.json; do
+    for file in "$fixtures"/mock-codex "$fixtures"/expected-version "$fixtures"/*.plan.json; do
         if [[ -f "$file" ]]; then unlink "$file"; fi
     done
     rmdir "$fixtures"
@@ -55,6 +55,9 @@ esac
 export CODEX_CANVAS_TEST=1
 bash CodexBuild/compile.sh
 /usr/bin/python3 CodexBuild/bundle.py
+if [[ -n "$mock" ]]; then
+    plutil -extract CFBundleShortVersionString raw ".build/test-dist/ExcalidrawZ Codex QA.app/Contents/Info.plist" > "$fixtures/expected-version"
+fi
 for pass in "${passes[@]}"; do
     if [[ "$pass" == reopen ]]; then touch .build/QA/reopen .build/QA/occlude; fi
     if [[ "$pass" == resume ]]; then touch .build/QA/resume; fi

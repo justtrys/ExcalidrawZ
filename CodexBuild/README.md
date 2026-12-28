@@ -1,8 +1,8 @@
-# ExcalidrawZ Codex 2.7.3
+# ExcalidrawZ Codex 2.7.4
 
 这是基于上游 `v2.5.1` 的独立 macOS 构建。点画布右侧的星光按钮即可使用 Codex 或滴普 Works。原版内置 AI 的服务和授权流程保持不变。升级时先退出旧版 **ExcalidrawZ Codex**，替换同名应用即可。资料库与此前的 Codex 版共用，和原版分开。
 
-[快速上手](GettingStarted.txt) · [十套布局、可编辑图形和提示词](Examples/README.md)
+[快速上手](GettingStarted.txt) · [绘图导演示例](DirectorExample.excalidraw) · [十套布局、可编辑图形和提示词](Examples/README.md)
 
 ![三段式架构模板在 ExcalidrawZ 中的实际渲染结果](TriptychGallery.png)
 
@@ -13,9 +13,15 @@
 
 </details>
 
-## AI 绘图导演预览
+## 2.7.4 AI 绘图导演
+
+绘图导演已包含在正式版中，与原有 Codex 版共用资料库。打开安装镜像后，将「ExcalidrawZ Codex」拖入「应用程序」，按提示替换同名应用。曾使用独立预览版的用户可以从预览版导出 `.excalidraw` 文件，再用正式版打开。
 
 在 Codex 或滴普 Works 聊天栏点「绘图导演」。首次使用默认进入这里，已有模板选择会保留。先点「试改这张示例图」就能离线尝试调整重点、对比版本和插入画布。自然语言生成需要已登录的模型服务。
+
+![绘图导演示例，命中缓存时直接返回，未命中时走下方分支](DirectorExample.png)
+
+可将镜像里的「绘图导演示例.excalidraw」复制到可写目录，用本应用打开并按第 5 步续画。
 
 ### 用一个问题开始
 
@@ -32,7 +38,7 @@
 - 原位更新仅复用当前图中对应的原生标识。检测到手动变更、锁定、外部关联或撤销时会拒绝覆盖。请重新完整引用或在旁边新增。图钉约束内容，不能锁定画布坐标。
 - 导演图在原生图元的 `customData` 中保存分组位置、角色编号、重点与配色等结构标记。恢复使用可见文字和实际绑定，不把提示词、附件、会话历史或隐藏的原文副本写进标记。聊天记录、旧版本与图钉仅留在当前会话。旧图、局部选区、断开的绑定和移除了标记的图仍可作为普通参考资料使用。
 
-### 独立构建
+### 可选的独立开发构建
 
 在已有本机依赖的仓库根目录运行下列命令。第一条会启动独立的测试应用，以模拟模型覆盖多版图稿、不同图形间的切换、撤销重做和退出后恢复。
 
@@ -42,9 +48,9 @@ CODEX_DIRECTOR_PREVIEW=1 bash CodexBuild/compile.sh
 CODEX_DIRECTOR_PREVIEW=1 /usr/bin/python3 CodexBuild/bundle.py
 ```
 
-预览版在 `.build/director-dist/ExcalidrawZ Director Preview.app`，沿用 2.7.3 基线版本号，使用独立标识 `io.github.justtrys.ExcalidrawZCodex.directorpreview`、本地资料库与端口。直接打开已有文件会保存回该文件。建议先在新副本中试用。无需全局安装 Skill。
+预览版在 `.build/director-dist/ExcalidrawZ Director Preview.app`，沿用正式版版本号，使用独立标识 `io.github.justtrys.ExcalidrawZCodex.directorpreview`、本地资料库与端口。直接打开已有文件会保存回该文件。建议先在新副本中试用。无需全局安装 Skill。
 
-## 技术讲解预览
+## 技术讲解
 
 在聊天输入框的模板菜单或「风格库 → 技术讲解」选择该模式。写出读者要回答的问题，再补充材料。选中示例只会更新本地预览。点「使用技术讲解」后可输入自己的问题，点「填入提示词」则会把示例文字放进聊天框。发送时由所选服务根据实际问题决定构图。图片和选区仍需主动附加。
 
@@ -66,7 +72,7 @@ CODEX_EXPLAINER_PREVIEW=1 bash CodexBuild/compile.sh
 CODEX_EXPLAINER_PREVIEW=1 /usr/bin/python3 CodexBuild/bundle.py
 ```
 
-最后两条命令需连续执行。预览构建位于 `.build/preview-dist/ExcalidrawZ Explainer Preview.app`，使用独立标识 `io.github.justtrys.ExcalidrawZCodex.explainerpreview`、资料库和本地端口。预览构建沿用基线版本号。正式打包前请先按项目原有流程重新编译正式配置。
+最后两条命令需连续执行。预览构建位于 `.build/preview-dist/ExcalidrawZ Explainer Preview.app`，使用独立标识 `io.github.justtrys.ExcalidrawZCodex.explainerpreview`、资料库和本地端口。预览构建沿用基线版本号。正式打包脚本会清除测试和预览配置，重新编译正式版。
 
 ## 2.7.3 空白绘图预览
 
@@ -136,7 +142,6 @@ CODEX_EXPLAINER_PREVIEW=1 /usr/bin/python3 CodexBuild/bundle.py
 
 ```sh
 /usr/bin/python3 CodexBuild/fetch.py
-bash CodexBuild/compile.sh
 bash CodexBuild/package.sh
 ```
 
@@ -144,7 +149,7 @@ bash CodexBuild/package.sh
 - `prepare.py` 在 `.build/native` 中准备 SwiftPM 的临时源码及依赖，生成 Core Data 声明和本地化代码。编译时使用 `CODEX_DESKTOP`。上游 Xcode 默认配置保持原样。
 - `bundle.py` 先验证原版签名和版本，从中取用相匹配的 Web 编辑器、编译后的资源目录、模型和本地化资源。主程序从本分支源码编译，原版程序和服务密钥不会复制。仓库中没有签名证书、登录文件及原版应用资源包。
 - 打包时在编辑器副本里为加载动画帧等待增加隐藏窗口检查，并为主画布增加按 ID 传递选区的入口。构建脚本会核对版本和两处替换位置。屏幕批注仍然接收原始图形，原版应用的资源保持原样。
-- `package.sh` 生成本机架构的 `.build/ExcalidrawZ-Codex-2.7.3-arm64.dmg` 和 SHA-256 校验文件，校验镜像后只读挂载并检查签名、程序内容、样例文件及 Applications 链接。
+- `package.sh` 会调用 `compile.sh` 增量编译正式版。Apple Silicon 上的产物为 `.build/ExcalidrawZ-Codex-2.7.4-arm64.dmg` 及其 SHA-256 校验文件。打包时只读挂载镜像，检查应用标识、版本、签名、程序、绘图导演渲染模块、示例画稿和 Applications 链接。打包仅生成本地文件。
 
 独立版本使用 ad hoc 签名，未做 Apple 公证。它使用单独的 Bundle ID 和 `~/Library/Application Support/ExcalidrawZ Codex` 资料库。原版文件请用“打开”直接打开，或先导出为 `.excalidraw`。未配置原版的 iCloud、商店、自动更新、在线协作及第三方云服务凭据，不包含 Quick Look 扩展。本地编辑器端口为 18487，可选 MCP 服务的默认端口为 18490。使用 Codex 侧栏不需要开启 MCP。
 

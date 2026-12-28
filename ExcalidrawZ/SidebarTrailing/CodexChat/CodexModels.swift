@@ -125,7 +125,9 @@ extension CodexRuntime {
             }
             throw CodexIssue.problem("模型列表加载超时。可以重试，或先使用运行时默认模型。")
         }
-        try send("initialize",1,["clientInfo":["name":"excalidrawz_codex","title":"ExcalidrawZ Codex","version":"2.7.3"]])
+        // CLI integration tests run as an unbundled executable.
+        let clientVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+        try send("initialize",1,["clientInfo":["name":"excalidrawz_codex","title":"ExcalidrawZ Codex","version":clientVersion]])
         _ = try await result(1)
         try send("initialized",nil,[:])
         var params: [String:Any] = ["limit":100,"includeHidden":false]

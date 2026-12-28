@@ -15,7 +15,9 @@ preview = director or explainer
 configuration = '.build' if testing else 'director' if director else 'preview' if preview else 'production'
 build = Path('.build/native') / configuration / 'release'
 inputs = (build/'ExcalidrawZ.build/sources').read_text()
-if any((name in inputs) != testing for name in ('CanvasSmoke.swift', 'DirectorSmoke.swift', 'LinkedFolderSmoke.swift')) or 'CodexChatView.swift' not in inputs:
+test_sources = ('CanvasSmoke.swift', 'DirectorSmoke.swift', 'LinkedFolderSmoke.swift')
+sidebar_sources = ('CodexChatView.swift', 'CodexDirector.swift', 'CodexDirectorViews.swift', 'CodexExplainer.swift')
+if any((name in inputs) != testing for name in test_sources) or not all(name in inputs for name in sidebar_sources):
     raise SystemExit('Unexpected sources for this configuration. Run compile.sh first.')
 stage = Path('.build/test-dist' if testing else '.build/director-dist' if director else '.build/preview-dist' if preview else '.build/dist')
 stage.mkdir(parents=True,exist_ok=True)
@@ -31,6 +33,8 @@ app=dest/'Contents'
 res=app/'Resources'
 res.mkdir(parents=True)
 shutil.copy2('CodexBuild/WorksBridge.cjs',res/'WorksBridge.cjs')
+shutil.copy2('CodexBuild/DirectorExample.png',res/'DirectorExample.png')
+shutil.copy2('CodexBuild/GettingStarted.txt',res/'GettingStarted.txt')
 # Ship the reviewed contract, renderer and local examples only. Never execute
 # a copy selected by the user, a model or an external skill installation.
 skill = Path('CodexBuild/Skills/excalidraw-explainer')
@@ -52,8 +56,13 @@ if not testing:
     # Remove debug records and local symbols, including linker object paths.
     subprocess.run(['/usr/bin/strip','-S','-x',exe],check=True)
     binary = exe.read_bytes()
-    if b'CanvasSmoke' in binary or b'LinkedFolderSmoke' in binary or b'CodexChatView' not in binary or os.fsencode(Path.cwd()) in binary:
+    if any(name.encode().split(b'.')[0] in binary for name in test_sources) or os.fsencode(Path.cwd()) in binary:
         raise SystemExit('Unexpected test code or local build paths in production executable')
+    for marker in ('CodexChatView', 'AI 绘图导演 v1', '继续这张导演图'):
+        if marker.encode() not in binary:
+            raise SystemExit('Missing drawing director code. Rebuild the app.')
+    if not preview and b'127.0.0.1:18487/' not in binary:
+        raise SystemExit('Expected the production editor endpoint.')
 msal=app/'Frameworks/MSAL.framework'
 shutil.copytree(build/'MSAL.framework',msal,symlinks=True)
 for part in ['Headers','Modules']:
@@ -121,7 +130,7 @@ for key in list(info):
         del info[key]
 for item in info['CFBundleDocumentTypes']: item['LSHandlerRank']='Alternate'
 info.update(CFBundleExecutable='ExcalidrawZ',CFBundleIdentifier='io.github.justtrys.ExcalidrawZCodex',
-            CFBundleShortVersionString='2.7.3',CFBundleVersion='124.0',CFBundleName=name,
+            CFBundleShortVersionString='2.7.4',CFBundleVersion='125.0',CFBundleName=name,
             CFBundleDisplayName=name,CFBundleDevelopmentRegion='en',CFBundlePackageType='APPL',
             CFBundleIconFile=installed['CFBundleIconFile'],NSHighResolutionCapable=True,LSMinimumSystemVersion='15.0',
             NSPrincipalClass='NSApplication',NSHumanReadableCopyright='ExcalidrawZ © Chocoford · Codex community build')
