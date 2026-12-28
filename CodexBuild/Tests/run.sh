@@ -4,10 +4,17 @@ cd "$(dirname "$0")/../.."
 mkdir -p .build
 if command -v node >/dev/null 2>&1; then node --test CodexBuild/Tests/{WorksBridge,Explainer}.test.cjs; fi
 swiftc -parse-as-library -DCODEX_DESKTOP -DCODEX_RUNTIME_TEST -module-cache-path .build/clang \
-  ExcalidrawZ/SidebarTrailing/CodexChat/{CodexDiagram,CodexExplainer,CodexMermaid,CodexRuntime,WorksRuntime,CodexStyle,CodexModels,CodexLayout,CodexTriptych,CodexGlyph,CodexRouter,CodexPalette,CodexExamples,CodexImage,CodexConnection}.swift \
+  ExcalidrawZ/SidebarTrailing/CodexChat/{CodexDiagram,CodexDirector,CodexExplainer,CodexMermaid,CodexRuntime,WorksRuntime,CodexStyle,CodexModels,CodexLayout,CodexTriptych,CodexGlyph,CodexRouter,CodexPalette,CodexExamples,CodexImage,CodexConnection}.swift \
   CodexBuild/Tests/RuntimeTests.swift -o .build/runtime-tests
 .build/runtime-tests
-if [[ "${1:-}" != "--canvas" && "${1:-}" != "--folders" && "${1:-}" != "--bridge" && "${1:-}" != "--thumbnails" ]]; then exit 0; fi
+case "${1:-}" in
+    --canvas|--director|--folders|--bridge|--thumbnails) ;;
+    *) exit 0 ;;
+esac
+if [[ "$1" == "--director" && -n "${2:-}" ]]; then
+    echo "--director only uses the local mock" >&2
+    exit 1
+fi
 if [[ -e .build/QA ]]; then mv .build/QA "$(mktemp -d .build/previous-XXXXXX)/QA"; fi
 mkdir -p .build/QA
 cp ExcalidrawZ/Resources/template.excalidraw '.build/QA/Codex Flow.excalidraw'
@@ -33,6 +40,7 @@ if [[ -n "${CODEX_EXPLAINER_FIXTURES:-}" ]]; then
     fi
 fi
 passes=(generate reopen)
+if [[ "$1" == "--director" ]]; then touch .build/QA/director-only; passes=(director resume); fi
 if [[ "$1" == "--bridge" ]]; then touch .build/QA/bridge-test; passes=(bridge); fi
 if [[ "$1" == "--folders" ]]; then touch .build/QA/folder-test; passes=(folders); fi
 if [[ "$1" == "--thumbnails" ]]; then touch .build/QA/thumbnails; passes=(thumbnails); fi
@@ -49,6 +57,7 @@ bash CodexBuild/compile.sh
 /usr/bin/python3 CodexBuild/bundle.py
 for pass in "${passes[@]}"; do
     if [[ "$pass" == reopen ]]; then touch .build/QA/reopen .build/QA/occlude; fi
+    if [[ "$pass" == resume ]]; then touch .build/QA/resume; fi
     open --stdout "$PWD/.build/QA/$pass.stdout" --stderr "$PWD/.build/QA/$pass.stderr" \
         -g -W -n -a "$PWD/.build/test-dist/ExcalidrawZ Codex QA.app" "$PWD/.build/QA/Codex Flow.excalidraw" \
         --args -AppleLanguages '(zh-Hans)' -EZTestMock "$mock" -EZTestFixtures "$fixtures"

@@ -72,6 +72,20 @@ test('DSH receives a tool-free turn, only final text is decoded', async () => {
   assert.equal(decodeAnswer('你好').message,'你好')
 })
 
+test('director sends one semantic plan schema and receives unmodified JSON for native validation', async () => {
+  const reply=JSON.stringify({relation:'sequence',focus:'a',sections:[{name:'入口',nodes:[{id:'a'}]}]})
+  const llm = {async *stream(options) {
+    assert.deepEqual(options.tools,[])
+    const text=options.messages[0].content[0].text
+    assert.match(text,/director plan/)
+    assert.match(text,/semantic-schema/)
+    assert.doesNotMatch(text,/empty nodes, edges and groups/)
+    yield {type:'text-delta',text:reply}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }}
+  assert.equal(await generate({llm},{...request,operation:'director',schema:'semantic-schema'},await menu()),reply)
+})
+
 test('blank drawing asks for nodes and forwards Mermaid decisions intact to Swift', async () => {
   const reply = '预览\n```mermaid\nflowchart BT\n A{继续？} --> B[完成]\n```'
   const llm = {async *stream(options) {

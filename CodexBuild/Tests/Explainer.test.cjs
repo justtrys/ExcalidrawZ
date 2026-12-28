@@ -5,7 +5,7 @@ const path=require("node:path");
 const os=require("node:os");
 const {spawnSync}=require("node:child_process");
 const root=path.join(__dirname,"../Skills/excalidraw-explainer");
-const {buildExplainer,renderExplainerJSON}=require(path.join(root,"scripts/board.js"));
+const {buildExplainer,renderExplainerJSON,restoreDirectorJSON}=require(path.join(root,"scripts/board.js"));
 const {proof}=require(path.join(root,"scripts/draw.cjs"));
 const sample=name=>JSON.parse(fs.readFileSync(path.join(root,"assets",name+".json"),"utf8"));
 for (const layout of ["flow","swimlane","experiment","architecture","timeline"]) {
@@ -43,6 +43,85 @@ for (const layout of ["flow","swimlane","experiment","architecture","timeline"])
     }
   });
 }
+test("director refocuses without moving cards or changing generated IDs in place",()=>{
+  for (const layout of ["flow","swimlane","experiment","architecture","timeline"]) {
+    const p=sample(layout), input=JSON.stringify(p);
+    const render=(focus,prefix)=>JSON.parse(renderExplainerJSON(input,"studio",prefix,focus));
+    const a=render(p.nodes[0].id,"first"), b=render(p.nodes[1].id,"next");
+    const geometry=q=>q.elements.map(({type,x,y,width,height,points})=>({type,x,y,width,height,points}));
+    assert.deepEqual(geometry(a),geometry(b));
+    assert.deepEqual(Object.keys(a.roles),Object.keys(b.roles));
+    assert.ok(Object.values(a.roles).every(id=>id.startsWith("first-")));
+    assert.ok(Object.values(b.roles).every(id=>id.startsWith("next-")));
+    assert.equal(new Set(Object.values(a.roles)).size,Object.keys(a.roles).length);
+    assert.equal(a.elements.filter(e=>["ellipse","rectangle","diamond"].includes(e.type)&&e.strokeWidth>=3).length,1);
+    assert.ok(!a.elements.some(e=>e.roles || e.link || e.fileId));
+    assert.ok(a.elements.every(e=>e.customData.excalidrawZDirector));
+    assert.ok(buildExplainer(p).scene.elements.every(e=>!e.customData));
+    assert.throws(()=>render("missing","fresh"),/重点/);
+  }
+});
+test("director reroutes a crowded return path without losing a dependency",()=>{
+  const nodes=Array.from({length:8},(_,i)=>({id:"n"+i,label:"步骤"+i,detail:"",shape:"rectangle",
+    row:Math.floor(i/4),column:i%4,color:"gray"}));
+  const pairs=[[1,2],[6,2],[7,3],[5,7],[0,6],[6,0]];
+  const edges=pairs.map(([a,b])=>({from:"n"+a,to:"n"+b,label:"向"}));
+  const plan={title:"两条路径",message:"观察回线",subtitle:"检查双向交接",nodes,edges,layout:"flow",groups:[]};
+  const {scene,warnings}=buildExplainer(plan,{focus:"n1"});
+  assert.deepEqual(warnings,[]);
+  const restored=JSON.parse(restoreDirectorJSON(JSON.stringify(scene.elements.map(e=>[e.id,e]))));
+  assert.deepEqual(restored.plan.edges.map(e=>[e.from,e.to]).sort(),edges.map(e=>[e.from,e.to]).sort());
+});
+test("director resumes from selected live labels, never the chat or stale text",()=>{
+  for (const layout of ["flow","swimlane","experiment","architecture","timeline"]) {
+    const p=sample(layout);
+    p.message="OLD-PRIVATE-MESSAGE";
+    const {scene,roles}=buildExplainer(p,{focus:p.nodes[0].id,palette:"lagoon",prefix:"one"});
+    const stamp=scene.elements.map(e=>[e.id,e]);
+    const metadata=scene.elements.map(e=>e.customData.excalidrawZDirector).join(" ");
+    for(const text of [p.message,p.title,p.subtitle,p.nodes[0].label])
+      assert.ok(!metadata.includes(text));
+    const text=scene.elements.find(e=>e.id===roles[JSON.stringify(["text","label",p.nodes[0].id])]);
+    text.text="新名称";
+    const recovered=JSON.parse(restoreDirectorJSON(JSON.stringify(stamp.slice().reverse())));
+    assert.equal(recovered.palette,"lagoon");
+    assert.equal(recovered.plan.edges.length,p.edges.length);
+    assert.equal(recovered.plan.title.replace(/\s/g,""),p.title.replace(/\s/g,""));
+    assert.equal(recovered.plan.sections.flatMap(s=>s.nodes).find(n=>n.id===recovered.plan.focus).label,"新名称");
+    assert.ok(!JSON.stringify(recovered.plan).includes("OLD-PRIVATE-MESSAGE"));
+    assert.equal(Object.keys(recovered.roles).length,Object.keys(roles).length);
+    assert.throws(()=>restoreDirectorJSON(JSON.stringify(stamp.slice(1))));
+    const mixed=JSON.parse(JSON.stringify(stamp));
+    const tag=JSON.parse(mixed[1][1].customData.excalidrawZDirector);
+    tag.board="another";
+    mixed[1][1].customData.excalidrawZDirector=JSON.stringify(tag);
+    assert.throws(()=>restoreDirectorJSON(JSON.stringify(mixed)));
+    if(p.edges.length) {
+      const edge=scene.elements.find(e=>e.type==="arrow");
+      edge.endBinding.elementId="outside";
+      assert.throws(()=>restoreDirectorJSON(JSON.stringify(stamp)));
+    }
+  }
+});
+test("director keeps stable node roles across new branches and opaque node names",()=>{
+  const flow=sample("flow");
+  const prev=flow.nodes[0].id;
+  flow.nodes[0].id="__proto__";
+  for(const e of flow.edges) {
+    if(e.from===prev)e.from="__proto__";
+    if(e.to===prev)e.to="__proto__";
+  }
+  const a=buildExplainer(flow,{focus:"__proto__",prefix:"first"});
+  flow.nodes[0].label="一个更长的请求名称";
+  flow.nodes.push({...flow.nodes[0],id:"extra",column:3,row:1,label:"新增节点"});
+  const b=buildExplainer(flow,{focus:"extra",prefix:"second"});
+  for(const [key,aID] of Object.entries(a.roles)) {
+    if(JSON.parse(key)[1]!=="node") continue;
+    const left=a.scene.elements.find(e=>e.id===aID),right=b.scene.elements.find(e=>e.id===b.roles[key]);
+    assert.equal(left.x,right.x);
+    assert.equal(left.y,right.y);
+  }
+});
 test("times share an origin and scale, including zero",()=>{
   const p=sample("timeline");
   const bars=()=>buildExplainer(p).scene.elements.filter(e=>e.type==="rectangle");

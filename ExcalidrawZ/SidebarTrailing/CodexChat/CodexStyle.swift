@@ -6,11 +6,13 @@ import Foundation
 enum CodexTemplate: Hashable, Identifiable, Sendable {
     case blank
     case drawing
+    case director
     case explainer
     case styled(CodexStyle)
 
     init(saved: String?) {
         switch saved {
+        case nil, "director": self = .director
         case "blank": self = .blank
         case "drawing": self = .drawing
         case "explainer": self = .explainer
@@ -20,6 +22,7 @@ enum CodexTemplate: Hashable, Identifiable, Sendable {
 
     var id: String {
         switch self {
+        case .director: "director"
         case .blank: "blank"
         case .drawing: "drawing"
         case .explainer: "explainer"
@@ -35,6 +38,7 @@ enum CodexTemplate: Hashable, Identifiable, Sendable {
     }
     var title: String {
         switch self {
+        case .director: "AI 绘图导演"
         case .blank: "空白模板"
         case .drawing: "空白绘图"
         case .explainer: "技术讲解"
@@ -43,6 +47,7 @@ enum CodexTemplate: Hashable, Identifiable, Sendable {
     }
     var symbol: String {
         switch self {
+        case .director: "movieclapper"
         case .blank: "doc"
         case .drawing: "pencil.and.outline"
         case .explainer: "rectangle.on.rectangle.angled"
@@ -51,6 +56,7 @@ enum CodexTemplate: Hashable, Identifiable, Sendable {
     }
     var summary: String {
         switch self {
+        case .director: "说清楚想让谁看懂什么。AI 提炼主线、安排构图、突出重点，再和你一起改同一张图。"
         case .blank: "只发原文和你附加的资料，不加提示词、历史或绘图偏好。回复按原文显示。"
         case .drawing: "仅要求可编辑的绘图格式，不添加风格、历史或绘图偏好。"
         case .explainer: "围绕一个问题，按内容选用机制、对照、矩阵、架构或耗时图。支持本地预览图稿。"

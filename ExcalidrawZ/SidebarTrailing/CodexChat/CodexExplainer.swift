@@ -55,31 +55,65 @@ enum CodexExplainer {
     struct Scene: Sendable {
         let elements: String
         let warnings: [String]
+        let roles: [String:String]
     }
 
     /// No native bindings are exported to JS. Only the bundled program is
     /// compiled. Plan JSON, palette and fresh identifiers are data arguments.
-    nonisolated static func render(_ draft: CodexDiagram, palette: CodexPalette) async throws -> Scene {
+    private nonisolated static func run(_ function: String, arguments: [String]) throws -> Data {
         try Task.checkCancellation()
-        let plan = String(decoding:try JSONEncoder().encode(draft),as:UTF8.self)
         let program = String(decoding:try resource("scripts/board.js"),as:UTF8.self)
         guard let context = JSContext() else { throw CodexIssue.problem("无法启动本地排版引擎。") }
         context.evaluateScript(program)
-        guard context.exception == nil, let fn = context.objectForKeyedSubscript("renderExplainerJSON"),
+        guard context.exception == nil, let fn = context.objectForKeyedSubscript(function),
               !fn.isUndefined else { throw CodexIssue.problem("无法载入技术讲解排版规则。") }
-        let result = fn.call(withArguments:[plan,palette.rawValue,UUID().uuidString])
+        let result = fn.call(withArguments:arguments)
         if let failure = context.exception {
             let reason = failure.forProperty("message")?.toString() ?? "请检查讲解图稿。"
             throw CodexIssue.problem(String(reason.prefix(220)) + " 画布未更改。")
         }
         try Task.checkCancellation()
-        guard let raw = result?.toString(), raw.utf8.count <= 2_000_000,
-              let scene = try JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],
+        guard let raw = result?.toString(), raw.utf8.count <= 2_000_000 else {
+            throw CodexIssue.problem("图稿过大或无法读取。")
+        }
+        return Data(raw.utf8)
+    }
+
+    struct Recovery: Sendable {
+        let graph: CodexDiagram
+        let roles: [String:String]
+        let palette: CodexPalette
+    }
+
+    nonisolated static func recover(_ stamp: String) async throws -> Recovery {
+        struct Recovered: Decodable {
+            let plan: CodexDirector.Plan
+            let roles: [String:String]
+            let palette: String
+        }
+        guard stamp.utf8.count <= 1_300_000 else { throw CodexIssue.problem("选区过大。") }
+        let data = try run("restoreDirectorJSON",arguments:[stamp])
+        let source = try JSONDecoder().decode(Recovered.self,from:data)
+        let graph = try CodexDirector.compose(source.plan)
+        guard graph.director != nil, let palette = CodexPalette(rawValue:source.palette),
+              Set(source.roles.values).count == source.roles.count, !source.roles.isEmpty else {
+            throw CodexIssue.problem("请选择一张完整的导演图。")
+        }
+        return Recovery(graph:graph,roles:source.roles,palette:palette)
+    }
+
+    nonisolated static func render(_ draft: CodexDiagram, palette: CodexPalette) async throws -> Scene {
+        let plan = String(decoding:try JSONEncoder().encode(draft),as:UTF8.self)
+        var arguments = [plan,palette.rawValue,UUID().uuidString]
+        if let focus = draft.director?.focus { arguments.append(focus) }
+        let raw = try run("renderExplainerJSON",arguments:arguments)
+        guard let scene = try JSONSerialization.jsonObject(with:raw) as? [String:Any],
               let elements = scene["elements"] as? [[String:Any]], !elements.isEmpty,
-              elements.count <= 512, let checks = scene["warnings"] as? [String]
+              elements.count <= 512, let checks = scene["warnings"] as? [String],
+              let roles = scene["roles"] as? [String:String]
         else { throw CodexIssue.problem("未能生成有效的技术讲解预览。") }
         let data = try JSONSerialization.data(withJSONObject:elements)
-        return Scene(elements:String(decoding:data,as:UTF8.self),warnings:checks)
+        return Scene(elements:String(decoding:data,as:UTF8.self),warnings:checks,roles:roles)
     }
 }
 #endif

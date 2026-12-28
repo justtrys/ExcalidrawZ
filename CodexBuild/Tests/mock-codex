@@ -18,7 +18,7 @@ if [ "$1" = "app-server" ]; then
 fi
 structured=no
 while [ "$1" != "--output-last-message" ]; do
-    if [ "$1" = "--output-schema" ]; then structured=yes; fi
+    if [ "$1" = "--output-schema" ]; then structured=yes; schema=$2; fi
     shift
 done
 if [ "$structured" = no ]; then
@@ -28,7 +28,28 @@ if [ "$structured" = no ]; then
     exit 0
 fi
 prompt="$(cat)"
-if [[ "$prompt" == *"技术讲解白板 v1"* && "$prompt" == *"讲解偏好是如何写入和读取的"* ]]; then
+if [[ "$prompt" == *"AI 绘图导演 v1"* ]]; then
+    grep -q '"sections"' "$schema" || exit 16
+    if [[ "$prompt" == *"测试缺失"* ]]; then
+        printf '%s' '{"message":"缺少重点"}' > "$2"
+    elif [[ "$prompt" == *"补上回源"* ]]; then
+        [[ "$prompt" == *'"previous":{'* && "$prompt" == *'"preserve":["query"]'* ]] || exit 17
+        cat >"$2" <<'REVISION'
+{"title":"缓存怎样减少重复查询？","subtitle":"缓存有效时直接返回。未命中时查库，再写入缓存。","message":"对比判断后的两条路，看看未命中多走了哪两步。","relation":"sequence","focus":"hit","headers":[],"sections":[{"name":"直接返回","nodes":[{"id":"query","label":"发起查询","detail":"","shape":"rectangle"},{"id":"hit","label":"缓存有效？","detail":"","shape":"diamond"},{"id":"answer","label":"返回结果","detail":"","shape":"rectangle"}]},{"name":"回源","nodes":[{"id":"database","label":"查询数据库","detail":"","shape":"rectangle"},{"id":"write","label":"写入缓存","detail":"","shape":"rectangle"}]}],"edges":[{"from":"query","to":"hit","label":""},{"from":"hit","to":"answer","label":"是"},{"from":"hit","to":"database","label":"否"},{"from":"database","to":"write","label":""},{"from":"write","to":"answer","label":""}]}
+REVISION
+    elif [[ "$prompt" == *"分别是 7 秒和 4 秒"* && "$prompt" == *"两项各用了多久"* ]]; then
+        cat >"$2" <<'TIMES'
+{"title":"哪种方案等待更短？","subtitle":"本次示例比较两项总等待时间，同时执行少等 3 秒。","message":"比较两条横条的右端。","relation":"duration","focus":"parallel","headers":[],"sections":[{"name":"依次执行","nodes":[{"id":"seq","label":"依次执行","detail":"7 s","shape":"rectangle"}]},{"name":"同时执行","nodes":[{"id":"parallel","label":"同时执行","detail":"4 s","shape":"rectangle"}]}],"edges":[]}
+TIMES
+    elif [[ "$prompt" == *"比较两组耗时"* ]]; then
+        [[ "$prompt" != *'"previous":{'* ]] || exit 18
+        printf '%s' '{"title":"","subtitle":"","message":"两项各用了多久？","relation":"duration","focus":"","headers":[],"sections":[],"edges":[]}' > "$2"
+    else
+        cat >"$2" <<'DIRECTOR'
+{"title":"缓存怎样减少重复查询？","subtitle":"缓存有效时可直接返回，不用再次查库。","message":"从请求沿着命中路径读到结果。","relation":"sequence","focus":"hit","headers":[],"sections":[{"name":"直接返回","nodes":[{"id":"query","label":"发起查询","detail":"","shape":"rectangle"},{"id":"hit","label":"缓存有效？","detail":"","shape":"diamond"},{"id":"answer","label":"返回结果","detail":"","shape":"rectangle"}]}],"edges":[{"from":"query","to":"hit","label":""},{"from":"hit","to":"answer","label":"是"}]}
+DIRECTOR
+    fi
+elif [[ "$prompt" == *"技术讲解白板 v1"* && "$prompt" == *"讲解偏好是如何写入和读取的"* ]]; then
 cat >"$2" <<'EXPLAINER'
 {"layout":"flow","title":"新对话怎么记住我的偏好？","subtitle":"只保存确认过的偏好。下一次提问时，先读取偏好再组织回复。","message":"以「按周汇总」为例，偏好在一次对话中写入，下一次请求再读出。","groups":[],"nodes":[{"id":"q","label":"用户提问","detail":"汇总本月订单","shape":"rectangle","color":"blue","column":0,"row":0},{"id":"c","label":"组装上下文","detail":"","shape":"rectangle","color":"gray","column":1,"row":0},{"id":"m","label":"生成答复","detail":"","shape":"rectangle","color":"gray","column":2,"row":0},{"id":"out","label":"按周列出订单","detail":"","shape":"rectangle","color":"green","column":3,"row":0},{"id":"mem","label":"偏好记录","detail":"按周汇总","shape":"rectangle","color":"violet","column":1,"row":1},{"id":"ok","label":"上次用户确认","detail":"以后都按周","shape":"rectangle","color":"orange","column":2,"row":1}],"edges":[{"from":"q","to":"c","label":""},{"from":"c","to":"m","label":"提交"},{"from":"m","to":"out","label":""},{"from":"ok","to":"mem","label":"写入"},{"from":"mem","to":"c","label":"本次读取"}]}
 EXPLAINER

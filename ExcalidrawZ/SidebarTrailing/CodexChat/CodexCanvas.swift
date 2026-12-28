@@ -13,6 +13,17 @@ struct CodexCanvas {
         let image: NSImage
         let elements: String
         var checks: [String] = []
+        var roles: [String:String] = [:]
+
+        /// Only IDs that the app assigned to matching semantic roles may be
+        /// reused. Neither the model nor a pasted document supplies canvas IDs.
+        func identities(reusing previous: [String:String]) -> [String:String] {
+            var reuse = [String:String]()
+            for (role,id) in roles {
+                if let old = previous[role] { reuse[id] = old }
+            }
+            return reuse
+        }
 
         /// Export only the proposed elements, never the source document or chat.
         func drawingData() throws -> Data {
@@ -51,6 +62,7 @@ struct CodexCanvas {
         let pixels: Data?
         let includesImage: Bool
         let canReplace: Bool
+        var director: CodexExplainer.Recovery? = nil
     }
 
     func ensureReadable() async throws {
@@ -117,7 +129,8 @@ struct CodexCanvas {
                 });
             }
             const context = JSON.stringify(records);
-            if (context.length > 32000 || stamp.length > 1300000) return {tooLarge:true};
+            const structured = selected.every(e => typeof e.customData?.excalidrawZDirector === "string");
+            if ((!structured && context.length > 32000) || stamp.length > 1300000) return {tooLarge:true};
             const groups = new Set(selected.flatMap(e => e.groupIds || []));
             const attached = e => [e.containerId,e.frameId,e.startBinding?.elementId,e.endBinding?.elementId,
                 ...(e.boundElements || []).map(x => x.id)].filter(Boolean);
@@ -151,7 +164,7 @@ struct CodexCanvas {
         guard let data = raw as? [String:Any] else {
             throw CodexIssue.problem("请先在画布上框选需要参考的图形。")
         }
-        guard let context = data["context"] as? String, context.utf8.count <= 32_000,
+        guard var context = data["context"] as? String,
               let ids = data["ids"] as? [String], let stamp = data["stamp"] as? String,
               let count = data["count"] as? Int else {
             throw CodexIssue.problem("选区过大，请减少所选图形或文字。")
@@ -162,9 +175,29 @@ struct CodexCanvas {
         if containsImage && pixels == nil {
             throw CodexIssue.problem("无法预览这个图片选区。请缩小选区，或从输入框直接添加图片。")
         }
+        let canReplace = data["canReplace"] as? Bool == true
+        var recovered: CodexExplainer.Recovery?
+        if canReplace && !containsImage && stamp.contains("excalidrawZDirector") {
+            recovered = try? await CodexExplainer.recover(stamp)
+            try Task.checkCancellation()
+            try await ensureReadable()
+        }
+        // Dense boards can exceed the reference budget just from repeating
+        // geometry for captions. Preserve the limit and send only the visible
+        // semantic graph in that case, never native IDs or structural tags.
+        if context.utf8.count > 32_000, let recovered {
+            let data = try JSONEncoder().encode(recovered.graph)
+            if var compact = try JSONSerialization.jsonObject(with:data) as? [String:Any] {
+                compact.removeValue(forKey:"message")
+                context = String(decoding:try JSONSerialization.data(withJSONObject:compact),as:UTF8.self)
+            }
+        }
+        guard context.utf8.count <= 32_000 else {
+            throw CodexIssue.problem("选区过大，请减少所选图形或文字。")
+        }
         return Selection(fileID:fileID,ids:ids,count:count,summary:data["summary"] as? String ?? "",
                          context:context,stamp:stamp,thumbnail:pixels.flatMap(NSImage.init(data:)),
-                         pixels:pixels,includesImage:containsImage,canReplace:data["canReplace"] as? Bool == true)
+                         pixels:pixels,includesImage:containsImage,canReplace:canReplace,director:recovered)
     }
 
     func reveal(_ stamp:String) async throws {
@@ -326,15 +359,16 @@ struct CodexCanvas {
               let elements = result["elements"] else {
             throw CodexIssue.problem("预览生成失败，画布未更改。请重新生成。")
         }
-        return Preview(image:image,elements:elements,checks:prepared?.warnings ?? [])
+        return Preview(image:image,elements:elements,checks:prepared?.warnings ?? [],roles:prepared?.roles ?? [:])
     }
 
     /// The JS transaction is synchronous so a document change cannot interleave
     /// with checking IDs and applying the edit. One update = one undo step.
-    func apply(_ preview: Preview, replacing previous: String?) async throws -> String {
+    func apply(_ preview: Preview, replacing previous: String?, reuse: [String:String] = [:]) async throws -> String {
         let core = try editor()
         let response = try await core.webView.callAsyncJavaScript(Self.transaction,
-            arguments: ["target":fileID, "batch":preview.elements, "prior":previous ?? "[]"], contentWorld:.page)
+            arguments: ["target":fileID, "batch":preview.elements, "prior":previous ?? "[]",
+                        "reuseIDs":reuse], contentWorld:.page)
         guard let stamp = response as? String, !stamp.isEmpty else {
             throw CodexIssue.problem("原图已更改、撤销或关联到其他图形。为保留你的编辑，请重新引用或选择新增。")
         }
@@ -369,8 +403,21 @@ struct CodexCanvas {
         return Object.keys(a).length === Object.keys(b).length &&
             Object.keys(a).every(k => equal(a[k],b[k],epsilon));
     };
+    const remap = new Map(Object.entries(reuseIDs));
+    const reused = new Set(remap.values());
     const unchanged = e => {
-        const a = signature(e), b = stamps.get(e.id);
+        // Stamps cross a JSON boundary. WebKit can add optional properties
+        // with value undefined when rebuilding a shape on redo.
+        const a = JSON.parse(JSON.stringify(signature(e))), b = stamps.get(e.id);
+        // A redo measures bound text with the installed font instead of
+        // the conservative preview width. Its center, text, height, font,
+        // bindings and styling must still match. Free text stays exact.
+        if (reused.has(e.id) && a.type === "text" && a.containerId && a.autoResize &&
+            a.textAlign === "center" && b.textAlign === "center") {
+            const tolerance = stamps.get(a.containerId)?.type === "arrow" ? 1.001 : 0.001;
+            if (!equal(a.x + a.width/2,b.x + b.width/2,tolerance) || !equal(a.y,b.y,tolerance)) return false;
+            for (const k of ["x","y","width"]) { delete a[k]; delete b[k]; }
+        }
         // Redo normalizes bound arrow endpoints to the editor's 6px gap,
         // shifting each end by up to half a pixel. Other edits stay guarded.
         if (a.type === "arrow" && a.startBinding && a.endBinding) {
@@ -410,9 +457,33 @@ struct CodexCanvas {
         }
     }
     const dx = x - left(created), dy = y - top(created);
-    const placed = created.map(e => ({...e, x:e.x+dx, y:e.y+dy, index:null}));
+    const original = new Map(old.map(e => [e.id,e]));
+    const wanted = new Map(created.map(e => [e.id,e]));
+    if (reused.size !== remap.size || [...remap].some(([key,id]) =>
+        !wanted.has(key) || !original.has(id) || wanted.get(key).type !== original.get(id).type)) return null;
+    // Remap both ends of every reference in a single transaction. Assigning
+    // a fresh version lets Excalidraw undo a revision without cloning nodes.
+    const resolve = id => remap.get(id) || id;
+    const placed = created.map(e => {
+        const item = {...e, id:resolve(e.id), x:e.x+dx, y:e.y+dy, index:null};
+        if (!remap.size) return item;
+        const before = original.get(item.id);
+        if (before) {
+            item.seed = before.seed;
+            item.version = before.version+1;
+            item.versionNonce = Math.floor(Math.random()*2147483647);
+            item.updated = Date.now();
+        }
+        if (item.containerId) item.containerId = resolve(item.containerId);
+        if (item.boundElements) item.boundElements = item.boundElements.map(b => ({...b,id:resolve(b.id)}));
+        for (const key of ["startBinding","endBinding"]) {
+            const binding = item[key];
+            if (binding) item[key] = {...binding,elementId:resolve(binding.elementId)};
+        }
+        return item;
+    });
     if (old.length) {
-        const kept = all.map(e => stamps.has(e.id)
+        const kept = all.filter(e => !reused.has(e.id)).map(e => stamps.has(e.id)
             ? {...e, isDeleted:true, version:e.version+1, versionNonce:Math.floor(Math.random()*2147483647), updated:Date.now()}
             : e);
         h._api.updateScene({elements:[...kept,...placed],captureUpdate:"IMMEDIATELY"});

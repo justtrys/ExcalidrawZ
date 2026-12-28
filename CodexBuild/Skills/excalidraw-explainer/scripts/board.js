@@ -139,6 +139,15 @@ function buildExplainer(plan, options={}) {
   const ink=mono?"#222222":"#21292E", muted=mono?"#515151":"#475762", faint=mono?"#C8C8C8":"#C5D0D4";
   const bg=role=>role==="gray"?"#FFFFFF":colors[tones.indexOf(role)];
   const els=[], index=new Map(), boxes=new Map();
+  const focus=options.focus, directed=focus!==undefined;
+  if(directed) requirePlan(nodes.some(n=>n.id===focus),"重点必须对应现有节点。");
+  const accent=mono?ink:colors[5], roles=Object.create(null);
+  // Stable semantic roles stay in memory. A newly inserted copy always gets
+  // fresh identifiers. Only a verified in-place edit may reuse an old ID.
+  function mark(element,...parts) {
+    if (directed && element) roles[JSON.stringify([element.type,...parts])]=element.id;
+    return element;
+  }
   let seed=17617;
   const random=()=>seed=(seed*16807)%2147483647;
   function add(type,x,y,width,height,style={}) {
@@ -174,14 +183,14 @@ function buildExplainer(plan, options={}) {
     const w=Math.max(720,width);
     const title=wrapText(plan.title,40,w-40), sub=wrapText(plan.subtitle,23,w-40);
     const gid=[prefix+"-heading"];
-    text(title,26,18+25*title.length,40,{groupIds:gid});
+    mark(text(title,26,18+25*title.length,40,{groupIds:gid}),"title");
     let y=18+50*title.length;
     if(sub.length) {
-      text(sub,28,y+10+14.375*sub.length,23,{color:muted,groupIds:gid});
+      mark(text(sub,28,y+10+14.375*sub.length,23,{color:muted,groupIds:gid}),"answer");
       y+=10+28.75*sub.length;
     }
-    line(28,y+23,114,y+23,colors[5],4,gid);
-    line(117,y+23,w-16,y+23,faint,1,gid);
+    mark(line(28,y+23,114,y+23,colors[5],4,gid),"cap");
+    mark(line(117,y+23,w-16,y+23,faint,1,gid),"rule");
     return Math.ceil(y)+62;
   }
   function gridCard(n, cx,cy,w,h,lines,size,style={}) {
@@ -192,7 +201,12 @@ function buildExplainer(plan, options={}) {
       strokeWidth:style.strokeWidth||2,backgroundColor:note?"transparent":style.fill||bg(n.color),
       roughness:style.roughness===undefined?1:style.roughness
     });
-    text(lines,cx,cy,size,{align:"center",owner:e});
+    if(n.id===focus) {
+      e.strokeWidth=4; e.strokeColor=accent;
+      e.backgroundColor=mono?"#DCDCDC":colors[1];
+    }
+    mark(e,"node",n.id);
+    mark(text(lines,cx,cy,size,{align:"center",owner:e,color:n.id===focus?accent:ink}),"label",n.id);
     boxes.set(n.id,{cx,cy,w,h,node:n,shape:e});
   }
 
@@ -206,7 +220,7 @@ function buildExplainer(plan, options={}) {
     const hh=Math.max(...headers.map(l=>l.length))*29+24;
     let left=26,y=top+hh;
     for(let c=0;c<cols;c++){
-      text(headers[c],left+widths[c]/2,top+hh/2-2,23,{align:"center",color:colors[5]});
+      mark(text(headers[c],left+widths[c]/2,top+hh/2-2,23,{align:"center",color:colors[5]}),"header",c);
       left+=widths[c];
     }
     line(26,y,width-26,y,ink,2);
@@ -239,13 +253,15 @@ function buildExplainer(plan, options={}) {
       const gid=[prefix+"-bar"+n.row], width=max===0?0:axis*times[n.row]/max;
       const height=Math.max(104,labels[n.row].length*30+38);
       const cy=y+height/2;
-      text(labels[n.row],x-28,cy,24,{align:"right",groupIds:gid});
+      const prominent=n.id===focus;
+      mark(text(labels[n.row],x-28,cy,24,{align:"right",groupIds:gid,color:prominent?accent:ink}),"label",n.id);
       if (width>0) {
         if(width<2) warnings.add("极小值在当前比例下不足两个像素，请核对旁边的数字。");
-        add("rectangle",x,cy-23,width,46,{roughness:0,strokeWidth:1,roundness:null,
-          backgroundColor:n.color==="gray"?(mono?"#ECECEC":"#E4E9ED"):bg(n.color),groupIds:gid});
+        mark(add("rectangle",x,cy-23,width,46,{roughness:0,strokeWidth:prominent?3:1,roundness:null,
+          strokeColor:prominent?accent:ink,
+          backgroundColor:prominent?accent:n.color==="gray"?(mono?"#ECECEC":"#E4E9ED"):bg(n.color),groupIds:gid}),"bar",n.id);
       }
-      text([n.detail.trim()],x+width+20,cy,25,{color:ink,groupIds:gid});
+      mark(text([n.detail.trim()],x+width+20,cy,25,{color:prominent?accent:ink,groupIds:gid}),"value",n.id);
       y+=height;
     }
     line(x,top-4,x,y,ink,2);
@@ -269,16 +285,18 @@ function buildExplainer(plan, options={}) {
   function graph(){
     const grouped=groups.length>0;
     const rawWidths=nodes.flatMap(n=>[textWidth(n.label,24),textWidth(n.detail,22)]);
-    const w=Math.min(350,Math.max(210,...rawWidths.map(a=>a+40)));
+    // A revised label wraps inside the same grid instead of resizing every card.
+    const w=directed?244:Math.min(350,Math.max(210,...rawWidths.map(a=>a+40)));
     const labelW=Math.max(0,...edges.map(e=>textWidth(e.label,18)));
-    const dx=Math.min(234,Math.max(103,labelW+53));
+    const dx=directed?132:Math.min(234,Math.max(103,labelW+53));
     const dy=grouped?(edges.length?111:67):122;
     const names=groups.map(g=>wrapText(g,22,218));
-    const side=grouped?Math.max(147,...names.flat().map(s=>textWidth(s,22)+48)):0;
+    const side=grouped?(directed?266:Math.max(147,...names.flat().map(s=>textWidth(s,22)+48))):0;
     const fitted=nodes.map(n=>{
       const kind=n.shape, scale=kind==="ellipse" ? .68 : kind==="diamond" ? .47 : 1;
-      const size=(kind==="diamond"||n.detail)?22:24;
-      const lines=wrapText([n.label,n.detail].filter(Boolean).join("\n"),size,w*scale-28);
+      const compact=directed && kind==="diamond";
+      const size=compact?20:(kind==="diamond"||n.detail)?22:24;
+      const lines=wrapText([n.label,n.detail].filter(Boolean).join("\n"),size,compact?w*.5-14:w*scale-28);
       const h=Math.ceil((lines.length*size*1.25+22)/scale);
       return {n,lines,size,h};
     });
@@ -303,7 +321,7 @@ function buildExplainer(plan, options={}) {
         } else if (r) {
           line(x0-12,y-dy/2,fullWidth-x0+12,y-dy/2,faint,1,gid);
         }
-        text(names[r],x0+(side-24)/2,y+h/2,22,{align:"center",color:colors[5],groupIds:gid});
+        mark(text(names[r],x0+(side-24)/2,y+h/2,22,{align:"center",color:colors[5],groupIds:gid}),"band",r);
       }
       rowsY.push(y+h/2);
       y+=h+dy;
@@ -312,7 +330,9 @@ function buildExplainer(plan, options={}) {
       const cx=x0+side+n.column*(w+dx)+w/2;
       gridCard(n,cx,rowsY[n.row],w,Math.max(94,h),lines,size);
     }
-    connectExplainer(edges,boxes,dx,dy,warnings,(points,from,to,label,labelAt,returning)=>{
+    const occurrences=new Map();
+    const connect=directed?routeDirector:connectExplainer;
+    connect(edges,boxes,dx,dy,warnings,(points,from,to,label,labelAt,returning)=>{
       const [x,y]=points[0];
       const extrema=i=>Math.max(...points.map(p=>p[i]))-Math.min(...points.map(p=>p[i]));
       function attachment(b,p) {
@@ -324,8 +344,16 @@ function buildExplainer(plan, options={}) {
         points:points.map(([x1,y1])=>[x1-x,y1-y]),elbowed:false,startArrowhead:null,endArrowhead:"arrow",
         startBinding:attachment(from,points[0]),endBinding:attachment(to,points[points.length-1])
       });
+      const pair=[from.node.id,to.node.id], key=JSON.stringify(pair), order=occurrences.get(key)||0;
+      occurrences.set(key,order+1);
+      if (directed) {
+        const primary=pair.includes(focus);
+        e.strokeWidth=primary?3:2;
+        e.strokeColor=primary?accent:returning?colors[6]:muted;
+      }
+      mark(e,"edge",...pair,order);
       bind(from.shape,e); bind(to.shape,e);
-      if(label.length) text(label,labelAt.x,labelAt.y,18,{align:"center",owner:e,position:labelAt.t,color:e.strokeColor});
+      if(label.length) mark(text(label,labelAt.x,labelAt.y,18,{align:"center",owner:e,position:labelAt.t,color:e.strokeColor}),"caption",...pair,order);
     },layout);
   }
   if (layout==="experiment") matrix();
@@ -339,14 +367,16 @@ function buildExplainer(plan, options={}) {
       requirePlan(index.get(id)?.boundElements?.some(r=>r.id===e.id && r.type===e.type),"缺少图元绑定。");
     }
   }
+  if(directed) tagDirector(els,roles,plan,focus,prefix,palette);
   const scene={type:"excalidraw",version:2,source:"https://excalidraw.com",elements:els,
     appState:{viewBackgroundColor:"#ffffff"},files:{}};
-  return {scene,warnings:Array.from(warnings),type:EXPLAINER_NAMES[layout]};
+  return {scene,warnings:Array.from(warnings),type:EXPLAINER_NAMES[layout],roles};
 }
 
 // Enumerate orthogonal port routes, then score obstacles, occupied runs and labels.
 // Lines come from the given edge list only. A row never implies a dependency.
-function connectExplainer(edges,boxes,dx,dy,warnings,draw,layout) {
+function connectExplainer(edges,boxes,dx,dy,warnings,draw,layout,order="near") {
+  let conflicts=0,crossings=0,bends=0;
   const obstacles=Array.from(boxes.values()).map(b=>({x:b.cx-b.w/2,y:b.cy-b.h/2,w:b.w,h:b.h}));
   const intersects=(a,b,t=0)=>a.x < b.x+b.w+t && b.x<a.x+a.w+t && a.y<b.y+b.h+t && b.y<a.y+a.h+t;
   const segment=([x,y],[u,v])=>({x:Math.min(x,u),y:Math.min(y,v),w:Math.abs(x-u),h:Math.abs(y-v)});
@@ -363,7 +393,11 @@ function connectExplainer(edges,boxes,dx,dy,warnings,draw,layout) {
     const d=(depth*k+6)*sideSign;
     return [b.cx+(v?u:d), b.cy+(v?d:u)];
   }
-  for (const edge of edges.slice().sort((a,b)=>distance(a)-distance(b))) {
+  const degree=new Map();
+  for(const edge of edges) for(const id of [edge.from,edge.to]) degree.set(id,(degree.get(id)||0)+1);
+  const priority=edge=>order==="hubs"?-degree.get(edge.from)-degree.get(edge.to):
+    order==="far"?-distance(edge):distance(edge);
+  for (const edge of edges.slice().sort((a,b)=>priority(a)-priority(b))) {
     const a=boxes.get(edge.from), b=boxes.get(edge.to);
     const sx=Math.sign(b.cx-a.cx), sy=Math.sign(b.cy-a.cy);
     const returning=layout==="flow" && (sx<0 || (!sx && sy<0));
@@ -450,15 +484,173 @@ function connectExplainer(edges,boxes,dx,dy,warnings,draw,layout) {
     else if(best.cross>0) warnings.add("有连线相交，请核对是否会误读为交接。");
     used.push(...best.runs);
     if(best.labelAt) placed.push(best.labelAt.rect);
+    if(best.clash) conflicts++;
+    crossings+=best.cross;
+    bends+=best.runs.length-1;
     draw(best.pts,a,b,label,best.labelAt,returning);
+  }
+  return {conflicts,crossings,bends};
+}
+
+// The first path can occupy a channel needed by a later edge. Only if
+// something overlaps, try two more orders of routing the SAME dependencies.
+// Prefer fewer obstructions, then fewer crossings, then fewer turns.
+function routeDirector(edges,boxes,dx,dy,warnings,draw,layout) {
+  let best;
+  for(const order of ["near","far","hubs"]) {
+    const routes=[], notes=new Set();
+    const {conflicts,crossings,bends}=connectExplainer(edges,boxes,dx,dy,notes,
+      (...args)=>routes.push(args),layout,order);
+    const score=[conflicts,crossings,bends];
+    const firstDiff=best?score.findIndex((v,i)=>v!==best.score[i]):-1;
+    if(!best || (firstDiff>=0 && score[firstDiff]<best.score[firstDiff])) best={score,routes,notes};
+    if(!conflicts && !crossings) break;
+  }
+  for(const note of best.notes) warnings.add(note);
+  for(const route of best.routes) draw(...route);
+}
+
+// Persist structural indices only. Never embed prompts, original IDs, chat
+// messages, copies of labels, past revisions, file paths or attachments.
+// The editor preserves customData on ordinary, fully editable elements.
+function tagDirector(elements,roles,plan,focus,board,palette) {
+  const positions=new Map(plan.nodes.map((n,i)=>[n.id,i]));
+  const tags=new Map();
+  for(const [key,id] of Object.entries(roles)) {
+    const [,kind,...args]=JSON.parse(key);
+    if(["node","label","bar","value"].includes(kind)) args[0]=positions.get(args[0]);
+    if(["edge","caption"].includes(kind)) {
+      args[0]=positions.get(args[0]); args[1]=positions.get(args[1]);
+    }
+    tags.set(id,[kind,...args]);
+  }
+  for(const el of elements) {
+    const role=tags.get(el.id)||["decoration"];
+    const tag={v:1,board,count:elements.length,role};
+    if(role[0]==="title") {
+      tag.layout=plan.layout;
+      tag.palette=palette;
+      tag.focus=positions.get(focus);
+      tag.cells=plan.nodes.map(n=>[n.row,n.column,n.shape]);
+    } else if(role[0]==="label" && plan.layout!=="timeline") {
+      // Save the boundary, never the words. Restore from the visible caption.
+      const n=plan.nodes[role[1]], lines=el.text.split("\n");
+      let length=0, end=0;
+      const needed=chars(n.label.replace(/\s/g,""));
+      while(end<lines.length && length<needed) length+=chars(lines[end++].replace(/\s/g,""));
+      tag.labelLines=end;
+    }
+    el.customData={excalidrawZDirector:JSON.stringify(tag)};
   }
 }
 
+// Only process an explicitly captured, complete selection. Trusted role keys
+// are reconstructed from live IDs, text and bindings. Metadata cannot name
+// an element elsewhere on the canvas, nor supply a single word to the model.
+function restoreDirectorJSON(stamp) {
+  const pairs=JSON.parse(stamp), tags=new Map(), ids=new Set(), roles=Object.create(null);
+  const ensure=ok=>requirePlan(ok,"请完整框选同一张导演图，保留节点及其文字和连线。");
+  ensure(Array.isArray(pairs) && pairs.length>0 && pairs.length<=512);
+  let board, description;
+  for(const [id,e] of pairs) {
+    ensure(e && id===e.id && !ids.has(id) && !e.isDeleted && !e.locked && !e.fileId && !e.link &&
+      ["text","rectangle","diamond","ellipse","line","arrow"].includes(e.type));
+    ids.add(id);
+    const raw=e.customData?.excalidrawZDirector;
+    ensure(typeof raw==="string" && raw.length<=4096);
+    const t=JSON.parse(raw);
+    ensure(t.v===1 && t.count===pairs.length && typeof t.board==="string" && t.board.length<=64 &&
+      Array.isArray(t.role) && t.role.length>=1 && t.role.length<=4);
+    if(board===undefined) board=t.board;
+    ensure(board===t.board);
+    const [kind,...args]=t.role;
+    ensure(typeof kind==="string" && args.every(i=>Number.isInteger(i)&&i>=0&&i<72));
+    if(kind==="decoration") { ensure(!["arrow","diamond","ellipse"].includes(e.type)); continue; }
+    const key=JSON.stringify(t.role);
+    ensure(!tags.has(key));
+    tags.set(key,{e,t});
+    if(kind==="title") description=t;
+  }
+  const relations={flow:"sequence",architecture:"hierarchy",swimlane:"comparison",experiment:"matrix",timeline:"duration"};
+  ensure(description && has(relations,description.layout) && has(EXPLAINER_THEMES,description.palette));
+  const {cells,focus,layout,palette}=description;
+  ensure(Array.isArray(cells) && cells.length>0 && cells.length<=48 &&
+    Number.isInteger(focus) && focus>=0 && focus<cells.length);
+  function take(kind,...args) {
+    const key=JSON.stringify([kind,...args]), tag=tags.get(key);
+    ensure(tag);
+    tags.delete(key);
+    const parts=args.slice();
+    if(["node","label","bar","value"].includes(kind)) parts[0]="n"+parts[0];
+    if(["edge","caption"].includes(kind)) {parts[0]="n"+parts[0];parts[1]="n"+parts[1];}
+    roles[JSON.stringify([tag.e.type,kind,...parts])]=tag.e.id;
+    return tag;
+  }
+  const visible=e=>{
+    ensure(e.type==="text" && typeof e.text==="string" && e.text.length<=1024 && e.opacity!==0);
+    return e.text.trim();
+  };
+  const title=visible(take("title").e), subtitle=visible(take("answer").e);
+  ensure(take("cap").e.type==="line" && take("rule").e.type==="line");
+  const shapes=new Map();
+  const nodes=cells.map(([row,column,shape],i)=>{
+    ensure(Number.isInteger(row)&&row>=0&&row<8&&Number.isInteger(column)&&column>=0&&column<6);
+    const {e,t}=take("label",i);
+    let label=visible(e),detail="";
+    if(layout==="timeline") {
+      detail=visible(take("value",i).e);
+      if(tags.has(JSON.stringify(["bar",i]))) ensure(take("bar",i).e.type==="rectangle");
+    } else {
+      const box=take("node",i).e;
+      ensure(box.id===e.containerId && box.type===(shape==="text"||layout==="experiment"?"rectangle":shape));
+      ensure(Number.isInteger(t.labelLines)&&t.labelLines>=1&&t.labelLines<=100);
+      const lines=label.split("\n");
+      label=lines.slice(0,t.labelLines).join("\n");
+      detail=lines.slice(t.labelLines).join("\n");
+      shapes.set(box.id,"n"+i);
+    }
+    return {id:"n"+i,label,detail,shape,row,column,color:i===focus?"green":"gray"};
+  });
+  const rows=Math.max(...nodes.map(n=>n.row))+1, cols=Math.max(...nodes.map(n=>n.column))+1;
+  const groups=[];
+  if(layout==="architecture" || layout==="swimlane")
+    for(let r=0;r<rows;r++) groups.push(visible(take("band",r).e));
+  if(layout==="experiment")
+    for(let c=0;c<cols;c++) groups.push(visible(take("header",c).e));
+  const edges=[];
+  for(const {t} of Array.from(tags.values())) {
+    const [kind,a,b,ordinal]=t.role;
+    if(kind!=="edge") continue;
+    const arrow=take("edge",a,b,ordinal).e;
+    const from=shapes.get(arrow.startBinding?.elementId),to=shapes.get(arrow.endBinding?.elementId);
+    ensure(arrow.type==="arrow" && arrow.endArrowhead==="arrow" && !arrow.startArrowhead &&
+           from==="n"+a && to==="n"+b);
+    let label="";
+    if(tags.has(JSON.stringify(["caption",a,b,ordinal]))) {
+      const text=take("caption",a,b,ordinal).e;
+      ensure(text.containerId===arrow.id);
+      label=visible(text);
+    }
+    edges.push({from,to,label});
+  }
+  ensure(tags.size===0 && pairs.filter(([,e])=>e.type==="arrow").length===edges.length);
+  const message="已读取选中的文字和连线，后续修改将按当前内容重新排版。";
+  validateExplainer({title,subtitle,message,layout,groups,nodes,edges});
+  const sections=Array.from({length:rows},(_,r)=>{
+    const items=nodes.filter(n=>n.row===r).sort((a,b)=>a.column-b.column);
+    const name=layout==="flow" ? (r===0?"主线":"分支 "+r) :
+      layout==="experiment"||layout==="timeline" ? items[0].label.slice(0,50) : groups[r];
+    return {name,nodes:items.map(({id,label,detail,shape})=>({id,label,detail,shape}))};
+  });
+  return JSON.stringify({plan:{title,subtitle,message,relation:relations[layout],focus:"n"+focus,
+    headers:layout==="experiment"?groups:[],sections,edges},roles,palette});
+}
+
 // Pass JSON through function arguments, including when run in JavaScriptCore.
-function renderExplainerJSON(planJSON, palette, prefix) {
-  const {scene,warnings}=buildExplainer(JSON.parse(planJSON),{palette,prefix});
-  return JSON.stringify({elements:scene.elements,warnings});
+function renderExplainerJSON(planJSON, palette, prefix, focus) {
+  const {scene,warnings,roles}=buildExplainer(JSON.parse(planJSON),{palette,prefix,focus});
+  return JSON.stringify({elements:scene.elements,warnings,roles});
 }
 if (typeof module!=="undefined" && module.exports) {
-  module.exports={buildExplainer,validateExplainer,renderExplainerJSON};
+  module.exports={buildExplainer,validateExplainer,renderExplainerJSON,restoreDirectorJSON};
 }

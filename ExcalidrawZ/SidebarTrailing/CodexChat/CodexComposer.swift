@@ -55,6 +55,7 @@ struct CodexComposer: View {
 
     var body: some View {
         VStack(spacing:7) {
+            if session.template == .director { directorControls }
             if session.waitingForSelection {
                 HStack {
                     Image(systemName:"selection.pin.in.out")
@@ -178,8 +179,54 @@ struct CodexComposer: View {
         .onDisappear { session.waitingForSelection = false }
     }
 
+    @ViewBuilder
+    private var directorControls: some View {
+        let base = session.directorBase(for:connection.runtime)
+        let question = session.directorQuestion(for:connection.runtime)
+        if base != nil || question != nil {
+            VStack(alignment:.leading,spacing:7) {
+                HStack(spacing:5) {
+                    Image(systemName:question == nil ? "arrow.triangle.branch" : "questionmark.circle")
+                        .foregroundStyle(accent)
+                    if question != nil {
+                        Text("补充上一个问题").fontWeight(.medium)
+                    } else if let base {
+                        Text("继续第 \(base.revision) 版").fontWeight(.medium).fixedSize()
+                        if !base.pinned.isEmpty {
+                            Label("\(base.pinned.count)",systemImage:"pin.fill").help("已固定的节点数量")
+                        }
+                        Text(base.reply?.title ?? "").lineLimit(1).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength:0)
+                    Button("另起新图") { session.startDrawing(); focused = true }
+                        .buttonStyle(.link).fixedSize().help("保留已有版本，下次发送不附带之前的图")
+                }
+                if let base, session.input.isEmpty, !session.busy, question == nil, !session.hasContent {
+                    HStack(spacing:8) {
+                        revisionButton("精简",base,"保留结论和必要条件，精简重复文字，让读者一眼看清主线。")
+                        revisionButton("展开重点",base,"围绕「" + (base.reply?.director?.emphasis ?? "") + "」展开关键步骤，保留其他节点和连线。资料不足先问我。")
+                        revisionButton("检查逻辑",base,"检查结论与各条连线的依据，澄清条件和方向，优化容易误读的地方，不要补造事实。")
+                    }
+                }
+            }.font(.caption).padding(.horizontal,5).disabled(session.busy)
+        }
+    }
+
+    private func revisionButton(_ label: String,_ base: CodexChatSession.Message,_ prompt: String) -> some View {
+        Button {
+            session.continueDrawing(base,suggestion:prompt)
+            focused = true
+        } label: {
+            Text(label).padding(.horizontal,8).padding(.vertical,4)
+                .background(accent.opacity(0.08),in:Capsule())
+        }.buttonStyle(.plain).help("填入修改要求，编辑后再发送")
+    }
+
     private var placeholder: String {
         switch session.template {
+        case .director:
+            if session.directorQuestion(for:connection.runtime) != nil { return "补充关键信息，接着画…" }
+            return session.directorBase(for:connection.runtime) == nil ? "我想让大家看懂…" : "这张图还想怎么改？"
         case .blank: return "写下你的原文，不附加提示词…"
         case .drawing: return "描述想画的内容，不限定风格…"
         case .explainer: return "想讲清什么问题？可粘贴材料或图稿 JSON…"
@@ -198,6 +245,11 @@ struct CodexComposer: View {
         if session.template.isBlank {
             let mode = session.template == .blank ? "原文直发" : "仅附绘图格式"
             return mode + " · " + (parts.isEmpty ? "不带历史" : parts.joined(separator:" · "))
+        }
+        if session.template == .director {
+            if let base = session.directorBase(for:connection.runtime) { parts.insert("第 \(base.revision) 版图稿",at:0) }
+            if session.directorQuestion(for:connection.runtime) != nil { parts.append("待补充的问题") }
+            return connection.destination + " · " + (parts.isEmpty ? "不带历史" : parts.joined(separator:" · "))
         }
         if parts.isEmpty { return "发送对话给 " + connection.destination }
         return connection.destination + " · " + parts.joined(separator:" · ")
@@ -223,6 +275,8 @@ struct CodexComposer: View {
                 .help(allowed ? "引用当前框选的内容，也可以先点击再框选" : "文件受保护或已关闭 AI 访问")
             Spacer(minLength:0)
             Menu {
+                templateButton(.director, label:"AI 绘图导演 · 围绕目标持续修改")
+                Divider()
                 templateButton(.blank, label:"空白模板 · 原文直发")
                 templateButton(.drawing, label:"空白绘图 · 仅绘图格式")
                 templateButton(.explainer, label:"技术讲解 · 按问题构图")
@@ -242,7 +296,7 @@ struct CodexComposer: View {
             } label: {
                 HStack(spacing:4) {
                     Image(systemName:session.template.symbol).foregroundStyle(session.template.style.accent)
-                    Text(session.template.title).lineLimit(1)
+                    Text(session.template == .director ? "绘图导演" : session.template.title).lineLimit(1)
                     Image(systemName:"chevron.down").font(.system(size:9,weight:.medium))
                 }.font(.callout)
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -281,6 +335,15 @@ struct CodexComposer: View {
                 Button { session.removeReference() } label: { Image(systemName:"xmark.circle.fill") }
                     .help("取消引用")
             }.buttonStyle(.plain)
+            if ref.director != nil, let canvas {
+                Button {
+                    session.resumeDrawing(on:canvas)
+                    focused = true
+                } label: {
+                    Label("继续这张导演图",systemImage:"movieclapper")
+                }.buttonStyle(.link).disabled(!allowed || session.busy || session.importing || session.capturing)
+                    .help("本地读取图中的文字和连线。后续修改会重新排版，点击更新前不会改变原图。")
+            }
             HStack(spacing:10) {
                 quick("解释","解释这个选区的主要内容和各部分的关系，暂时不用画图。")
                 quick("美化","重新排版这个选区，保留文字和关系，统一颜色与间距，减少交叉连线。")

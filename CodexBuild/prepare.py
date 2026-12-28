@@ -6,10 +6,12 @@ deps = base / 'packages'
 src = base / 'Sources'
 src.mkdir(parents=True, exist_ok=True)
 testing = os.getenv('CODEX_CANVAS_TEST') == '1'
-preview = os.getenv('CODEX_EXPLAINER_PREVIEW') == '1'
-if preview and testing: raise SystemExit('Choose one build configuration')
+director = os.getenv('CODEX_DIRECTOR_PREVIEW') == '1'
+explainer = os.getenv('CODEX_EXPLAINER_PREVIEW') == '1'
+if sum([testing, director, explainer]) > 1: raise SystemExit('Choose one build configuration')
+preview = director or explainer
 app_folder = 'ExcalidrawZ Codex QA' if testing else 'ExcalidrawZ Codex'
-if preview: app_folder = 'ExcalidrawZ Explainer Preview'
+if preview: app_folder = 'ExcalidrawZ Director Preview' if director else 'ExcalidrawZ Explainer Preview'
 staged = set()
 def write(path, text):
     if path.parent == src: staged.add(path)
@@ -115,7 +117,7 @@ for p in Path('ExcalidrawZ').rglob('*.swift'):
     if src/p.name in staged:
         raise ValueError('Duplicate file name in SwiftPM staging: '+p.name)
     if testing or preview:
-        port = 38487 if preview else 28487
+        port = 48487 if director else 38487 if preview else 28487
         s=s.replace('127.0.0.1:18487/', f'127.0.0.1:{port}/')
         s=s.replace('port: UInt16 = 18487',f'port: UInt16 = {port}')
         s=s.replace('defaultPort: UInt16 = 18490',f'defaultPort: UInt16 = {port+3}')
@@ -162,6 +164,7 @@ extension View {
 qa = src/'CanvasSmoke.swift'
 if testing:
     write(qa, Path('CodexBuild/Tests/CanvasSmoke.swift').read_text())
+    write(src/'DirectorSmoke.swift', Path('CodexBuild/Tests/DirectorSmoke.swift').read_text())
     write(src/'LinkedFolderSmoke.swift', Path('CodexBuild/Tests/LinkedFolderSmoke.swift').read_text())
     inspector = src/'InspectorPresentation.swift'
     anchor = '.modifier(ExcalidrawLibraryImporter(items: $librariesToImport))'

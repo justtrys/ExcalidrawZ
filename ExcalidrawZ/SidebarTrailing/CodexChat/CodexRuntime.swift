@@ -50,7 +50,8 @@ struct CodexRuntime: Equatable, Sendable {
 
     func generate(prompt: String, history: [Turn], selection: String?,
                   images: [Data] = [], selectionHasImage: Bool = false,
-                  template: CodexTemplate = .styled(.auto), direction: String = "") async throws -> CodexDiagram {
+                  template: CodexTemplate = .styled(.auto), direction: String = "",
+                  directing: CodexDirector.Context = .init()) async throws -> CodexDiagram {
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (trimmed.isEmpty || Self.isValidModel(trimmed)), (effort.isEmpty || Self.isValidEffort(effort)) else {
             throw CodexIssue.problem("请在设置中检查模型名称和推理强度。")
@@ -64,18 +65,21 @@ struct CodexRuntime: Equatable, Sendable {
         if !effort.isEmpty { args += ["-c", "model_reasoning_effort=\"\(effort)\""] }
         let request = try Self.requestText(prompt: prompt, history: history, selection: selection,
                                            imageCount: images.count, selectionHasImage: selectionHasImage,
-                                           template: template, direction: direction)
+                                           template: template, direction: direction, directing: directing)
         let verbatim = template == .blank
         if backend == .works {
-            return try await generateWithWorks(prompt: request, images: images, template: template)
+            return try await generateWithWorks(prompt:request,images:images,template:template,directing:directing)
         }
         guard backend == .codex else { throw CodexIssue.problem("请在内置 AI 聊天中发送。") }
         let output = try await run(arguments: args, input: request, images: images,
-                                   verbatim: verbatim, timeout: 240)
-        return try Self.response(Data(output.utf8), template: template)
+                                   verbatim:verbatim, schema:template == .director ? CodexDirector.schema : CodexDiagram.schema,
+                                   timeout:240)
+        return try Self.response(Data(output.utf8),template:template,directing:directing)
     }
 
-    static func response(_ data: Data, template: CodexTemplate) throws -> CodexDiagram {
+    static func response(_ data: Data, template: CodexTemplate,
+                         directing: CodexDirector.Context = .init()) throws -> CodexDiagram {
+        if template == .director { return try CodexDirector.decode(data,context:directing) }
         if case .styled = template { return try CodexDiagram.decode(data) }
         guard !data.isEmpty, data.count <= 128_000, let text = String(data: data, encoding: .utf8),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -107,8 +111,12 @@ struct CodexRuntime: Equatable, Sendable {
     /// Raw text never passes through diagram or style prompt construction.
     static func requestText(prompt: String, history: [Turn], selection: String?,
                             imageCount: Int, selectionHasImage: Bool,
-                            template: CodexTemplate, direction: String) throws -> String {
+                            template: CodexTemplate, direction: String,
+                            directing: CodexDirector.Context = .init()) throws -> String {
         switch template {
+        case .director:
+            return try CodexDirector.request(prompt,context:directing,selection:selection,imageCount:imageCount,
+                                             selectionHasImage:selectionHasImage,direction:direction)
         case .blank:
             return CodexTemplate.original(prompt, selection: selection)
         case .drawing:
@@ -196,7 +204,7 @@ struct CodexRuntime: Equatable, Sendable {
     }
 
     private func run(arguments: [String], input: String? = nil, images: [Data] = [],
-                     verbatim: Bool = false, timeout: TimeInterval) async throws -> String {
+                     verbatim: Bool = false, schema: String = CodexDiagram.schema, timeout: TimeInterval) async throws -> String {
         try Task.checkCancellation()
         // Users often switch windows while Codex is drawing. Keep polling
         // responsive under App Nap without blocking idle system sleep.
@@ -225,9 +233,9 @@ struct CodexRuntime: Equatable, Sendable {
                 args += ["--image", url.path]
             }
             if !verbatim {
-                let schema = dir.appendingPathComponent("schema.json")
-                try Data(CodexDiagram.schema.utf8).write(to: schema)
-                args += ["--output-schema", schema.path]
+                let schemaURL = dir.appendingPathComponent("schema.json")
+                try Data(schema.utf8).write(to:schemaURL)
+                args += ["--output-schema", schemaURL.path]
             }
             args += ["--output-last-message",result.path,"-"]
             let promptURL = dir.appendingPathComponent("input")

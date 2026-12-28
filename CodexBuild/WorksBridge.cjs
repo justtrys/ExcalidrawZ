@@ -131,7 +131,9 @@ async function generate(ctx, options, menu, load) {
     content.push({type:'text',text:[
       'Output one valid JSON object matching the following JSON Schema. No code fences, preamble or reasoning.',
       options.schema, options.prompt,
-      options.operation === 'drawing'
+      options.operation === 'director'
+        ? 'Return ONLY a director plan. For a necessary clarification use empty sections, headers, edges and an empty focus.'
+        : options.operation === 'drawing'
         ? 'Return ONLY the JSON graph with nonempty nodes. No Mermaid or code in message.'
         : 'Return ONLY the JSON object. For a text answer include message and empty nodes, edges and groups.'
     ].join('\n')})
@@ -153,12 +155,12 @@ async function generate(ctx, options, menu, load) {
   if (!finished || !answer.trim()) fail(26)
   // Swift handles drawing replies for both providers, including flowcharts
   // with braces that would otherwise be mistaken for JSON here.
-  return verbatim || ['drawing','explainer'].includes(options.operation) ? answer : decodeAnswer(answer)
+  return verbatim || ['drawing','explainer','director'].includes(options.operation) ? answer : decodeAnswer(answer)
 }
 
 async function main() {
   const options = JSON.parse(fs.readFileSync(0,'utf8'))
-  if (!['catalog','generate','drawing','explainer','verbatim'].includes(options.operation)) fail(20)
+  if (!['catalog','generate','drawing','explainer','director','verbatim'].includes(options.operation)) fail(20)
   const modules = resolve(dirname(process.execPath),'../Resources/dsh/node_modules')
   const load = name => import(pathToFileURL(join(modules,'@deepseek-ai',name,'lib/index.js')).href)
   const home = join(homedir(),'Library/Application Support/com.deepexi.deepexiworks/local-workspace/dsh')

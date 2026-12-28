@@ -46,6 +46,13 @@ struct CodexDiagram: Codable, Equatable {
     var layout: CodexStyle? = nil
     var groups: [String]? = nil
 
+    // The director's semantic plan is session state, not part of the portable
+    // explainer format or history shared by the other prompt policies.
+    var director: CodexDirector.Plan? = nil
+    private enum CodingKeys: String, CodingKey {
+        case message, nodes, edges, title, subtitle, layout, groups
+    }
+
     static let schema = #"""
     {
       "type":"object", "additionalProperties":false, "required":["message","title","subtitle","layout","groups","nodes","edges"],

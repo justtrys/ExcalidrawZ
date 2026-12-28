@@ -117,6 +117,46 @@ enum CanvasSmoke {
             layout.activeInspectorTab = .aiChat
             layout.isInspectorPresented = true
             try await Task.sleep(nanoseconds:1_000_000_000)
+            if FileManager.default.fileExists(atPath:dir.appendingPathComponent("resume").path) {
+                AIChatPreferences.shared.setAllowsFileAccess(true,for:state.currentActiveFile)
+                let original = try await elements()
+                let ids = original.compactMap { $0["id"] as? String }
+                try require(!ids.isEmpty && original.allSatisfy { $0["customData"] != nil },
+                            "saved director structure persists in the native file")
+                _ = try await core.webView.callAsyncJavaScript("""
+                    const h = window.excalidrawZHelper;
+                    h.setSelectedElementIds(ids);
+                    return true;
+                    """,arguments:["ids":ids],contentWorld:.page)
+                try await Task.sleep(nanoseconds:350_000_000)
+                session.capture(canvas)
+                try await waitFor { !session.capturing }
+                try require(session.reference?.director != nil,"a complete reopened director selection is recognized")
+                try render("director-selection",360,850)
+                session.resumeDrawing(on:canvas)
+                try await waitFor { !session.busy }
+                guard let restored = session.messages.last, let plan = restored.reply?.director else {
+                    throw CodexIssue.problem(session.issue ?? "selection recovery missing")
+                }
+                try require(restored.local && restored.resumed && restored.revision == 1 && restored.inserted != nil &&
+                            plan.items.contains { $0.label == "用户查询" } && plan.edges.count == 5 &&
+                            restored.palette == .lagoon,"resume uses live caption, real bindings and local palette")
+                try render("director-recovered",360,800)
+                session.refine(restored,title:plan.title,subtitle:"优先读取有效缓存，未命中时回源。",focus:plan.focus,
+                               palette:.studio,pinned:[],canvas:canvas)
+                try await waitFor { !session.busy }
+                guard let change = session.messages.last, change.revision == 2 else {
+                    throw CodexIssue.problem("no resumed revision")
+                }
+                session.apply(change,canvas:canvas,replace:true)
+                try await waitFor { !session.busy }
+                let edited = try await elements()
+                try require(session.issue == nil && Set(edited.compactMap { $0["id"] as? String }) == Set(ids) &&
+                            edited.contains { ($0["text"] as? String)?.contains("优先读取") == true },
+                            "editing after relaunch reuses native identifiers")
+                note("PASS done")
+                exit(0)
+            }
             if FileManager.default.fileExists(atPath:dir.appendingPathComponent("reopen").path) {
                 let saved = try await elements()
                 try require(saved.contains { ($0["text"] as? String)?.contains("取消") == true },"reopened revision contains cancellation")
@@ -263,6 +303,24 @@ enum CanvasSmoke {
             try shot(CodexGallerySheet(template:.blank,canvas:nil,use:{_,_,_ in}),"blank-sheet",906,565)
             try shot(CodexGallerySheet(template:.drawing,canvas:nil,use:{_,_,_ in}),"drawing-sheet",906,565)
             if !worksCLI && !liveCLI {
+                try await exerciseDirector(session,canvas:canvas,core:core,runtime:cli,model:model,output:dir,
+                                           render:render,shot:shot,note:note)
+                if FileManager.default.fileExists(atPath:dir.appendingPathComponent("director-only").path) {
+                    let demo = try CodexDirector.compose(CodexDirector.example)
+                    let board = try await canvas.explainerPreview(demo,palette:.lagoon)
+                    _ = try await canvas.apply(board,replacing:nil)
+                    try await Task.sleep(nanoseconds:400_000_000)
+                    _ = try await core.webView.callAsyncJavaScript("""
+                        const h = window.excalidrawZHelper;
+                        const text = h.getElements().find(e=>e.text==="发起查询");
+                        return h.updateElement(text.id,{text:"用户查询",originalText:"用户查询"});
+                        """,arguments:[:],contentWorld:.page)
+                    try await Task.sleep(nanoseconds:400_000_000)
+                    await core.documentSyncController.flushPendingDirtySnapshot(reason:"director",force:true,expectedFileID:fixture.absoluteString)
+                    try await Task.sleep(nanoseconds:1_500_000_000)
+                    note("PASS done")
+                    exit(0)
+                }
                 session.choose(.explainer)
                 _ = try await CodexGallery.shared.render(.init(style:.flow,palette:.studio,explainer:true),canvas:canvas)
                 try shot(CodexGallerySheet(template:.explainer,canvas:canvas,use:{_,_,_ in}),"lesson-gallery",906,642)

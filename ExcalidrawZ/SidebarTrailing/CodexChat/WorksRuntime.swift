@@ -38,6 +38,7 @@ extension CodexRuntime {
                 switch template {
                 case .blank: operation = "verbatim"
                 case .drawing: operation = "drawing"
+                case .director: operation = "director"
                 case .explainer: operation = "explainer"
                 case .styled: operation = "generate"
                 }
@@ -46,7 +47,8 @@ extension CodexRuntime {
             effort = runtime.effort
             self.prompt = prompt
             self.imageCount = imageCount
-            schema = prompt != nil && template != .blank ? CodexDiagram.schema : nil
+            schema = prompt != nil && template != .blank
+                ? (template == .director ? CodexDirector.schema : CodexDiagram.schema) : nil
         }
     }
     private struct WorksResponse: Decodable { var models: [CodexModel] }
@@ -78,10 +80,11 @@ extension CodexRuntime {
         return Catalog(version:"滴普 Works "+version,models:entries)
     }
 
-    func generateWithWorks(prompt:String,images:[Data],template:CodexTemplate) async throws -> CodexDiagram {
+    func generateWithWorks(prompt:String,images:[Data],template:CodexTemplate,
+                           directing:CodexDirector.Context = .init()) async throws -> CodexDiagram {
         guard !model.isEmpty else { throw CodexIssue.problem("请等待滴普 Works 加载模型后再发送。") }
         let data = try await worksRequest(app:worksBundle(),prompt:prompt,images:images,template:template)
-        return try Self.response(data, template: template)
+        return try Self.response(data,template:template,directing:directing)
     }
 
     private func worksRequest(app:Bundle,prompt:String?,images:[Data],template:CodexTemplate = .styled(.auto)) async throws -> Data {

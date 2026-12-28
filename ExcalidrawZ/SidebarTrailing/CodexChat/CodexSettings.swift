@@ -98,7 +98,7 @@ struct CodexSettings: View {
                         .onChange(of:connection.direction) { _,text in
                             if text.count > 600 { connection.direction = String(text.prefix(600)) }
                         }
-                    Text("绘图偏好按运行时保存，用于技术讲解、自动风格和图形模板。空白模板与空白绘图不发送偏好或历史。图片和选区只在你附加时发送。")
+                    Text("绘图偏好按运行时保存，用于导演、技术讲解和风格模板。导演只延续选中的图稿。两种空白模式不带历史或偏好。图片和选区只在附加时发送。")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
             } else {
@@ -109,8 +109,8 @@ struct CodexSettings: View {
                 if connection.backend != .builtin {
                     Button("恢复默认") {
                         showManual = false
-                        if let session { session.choose(.styled(.auto)) }
-                        else { connection.template = .styled(.auto) }
+                        if let session { session.choose(.director) }
+                        else { connection.template = .director }
                         connection.palette = .studio
                         connection.direction = ""
                         connection.select("")

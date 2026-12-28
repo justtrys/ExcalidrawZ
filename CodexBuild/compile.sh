@@ -9,6 +9,7 @@ if [[ "${CODEX_CANVAS_TEST:-}" == "1" ]]; then
 else
     configuration=production
     if [[ "${CODEX_EXPLAINER_PREVIEW:-}" == "1" ]]; then configuration=preview; fi
+    if [[ "${CODEX_DIRECTOR_PREVIEW:-}" == "1" ]]; then configuration=director; fi
     options=(--scratch-path "$PWD/.build/native/$configuration" -Xswiftc -Osize
              -Xswiftc -file-prefix-map -Xswiftc "$PWD=." -Xcc "-ffile-prefix-map=$PWD=.")
 fi

@@ -8,16 +8,19 @@ if (installed['CFBundleIdentifier'],installed['CFBundleShortVersionString']) != 
     raise SystemExit('Set EXCALIDRAWZ_251 to an unmodified ExcalidrawZ 2.5.1.app')
 subprocess.run(['codesign','--verify','--deep','--strict',source.parent],check=True)
 testing = os.getenv('CODEX_CANVAS_TEST') == '1'
-preview = os.getenv('CODEX_EXPLAINER_PREVIEW') == '1'
-if preview and testing: raise SystemExit('Choose one build configuration')
-build = Path('.build/native') / ('.build' if testing else 'preview' if preview else 'production') / 'release'
+director = os.getenv('CODEX_DIRECTOR_PREVIEW') == '1'
+explainer = os.getenv('CODEX_EXPLAINER_PREVIEW') == '1'
+if sum([testing, director, explainer]) > 1: raise SystemExit('Choose one build configuration')
+preview = director or explainer
+configuration = '.build' if testing else 'director' if director else 'preview' if preview else 'production'
+build = Path('.build/native') / configuration / 'release'
 inputs = (build/'ExcalidrawZ.build/sources').read_text()
-if any((name in inputs) != testing for name in ('CanvasSmoke.swift', 'LinkedFolderSmoke.swift')) or 'CodexChatView.swift' not in inputs:
+if any((name in inputs) != testing for name in ('CanvasSmoke.swift', 'DirectorSmoke.swift', 'LinkedFolderSmoke.swift')) or 'CodexChatView.swift' not in inputs:
     raise SystemExit('Unexpected sources for this configuration. Run compile.sh first.')
-stage = Path('.build/test-dist' if testing else '.build/preview-dist' if preview else '.build/dist')
+stage = Path('.build/test-dist' if testing else '.build/director-dist' if director else '.build/preview-dist' if preview else '.build/dist')
 stage.mkdir(parents=True,exist_ok=True)
 name = 'ExcalidrawZ Codex QA' if testing else 'ExcalidrawZ Codex'
-if preview: name = 'ExcalidrawZ Explainer Preview'
+if preview: name = 'ExcalidrawZ Director Preview' if director else 'ExcalidrawZ Explainer Preview'
 dest = stage / (name+'.app')
 if dest.exists():
     previous=plistlib.loads((dest/'Contents/Info.plist').read_bytes())
@@ -124,7 +127,7 @@ info.update(CFBundleExecutable='ExcalidrawZ',CFBundleIdentifier='io.github.justt
             NSPrincipalClass='NSApplication',NSHumanReadableCopyright='ExcalidrawZ © Chocoford · Codex community build')
 if testing: info['CFBundleIdentifier'] += '.qa'
 if preview:
-    info['CFBundleIdentifier'] += '.explainerpreview'
+    info['CFBundleIdentifier'] += '.directorpreview' if director else '.explainerpreview'
     for item in info.get('CFBundleDocumentTypes',[]): item['LSHandlerRank'] = 'None'
 (app/'Info.plist').write_bytes(plistlib.dumps(info))
 for target in [msal,dest]:

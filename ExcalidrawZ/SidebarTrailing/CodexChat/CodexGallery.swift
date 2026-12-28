@@ -10,6 +10,21 @@ import ImageIO
 final class CodexGallery: ObservableObject {
     static let shared = CodexGallery()
     @Published private(set) var thumbnails = [CodexPalette: [CodexStyle: NSImage]]()
+    @Published private(set) var directorExample: NSImage?
+
+    // Cache only the rendered example, never its reusable insertion IDs or
+    // any content from a user's file. The editor can still be loading on open.
+    func loadDirectorExample(on canvas: CodexCanvas) async {
+        guard directorExample == nil, let graph = try? CodexDirector.compose(CodexDirector.example) else { return }
+        for _ in 0..<8 {
+            guard !Task.isCancelled, directorExample == nil else { return }
+            if let result = try? await canvas.explainerPreview(graph,palette:.studio) {
+                if !Task.isCancelled { directorExample = result.image }
+                return
+            }
+            try? await Task.sleep(nanoseconds:300_000_000)
+        }
+    }
 
     func loadThumbnails(_ palette: CodexPalette) async {
         guard thumbnails[palette] == nil,
@@ -166,7 +181,7 @@ struct CodexGallerySheet: View {
 
     init(template: CodexTemplate, palette: CodexPalette = .studio, canvas: CodexCanvas?,
          use: @escaping (CodexTemplate,CodexPalette,String?) -> Void) {
-        let starting: CodexTemplate = template == .styled(.auto) ? .blank : template
+        let starting: CodexTemplate = template == .director ? .explainer : (template == .styled(.auto) ? .blank : template)
         _template = State(initialValue: starting)
         _palette = State(initialValue: palette)
         _blankChoice = State(initialValue: starting.isBlank ? starting : .blank)

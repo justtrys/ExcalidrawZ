@@ -11,6 +11,8 @@ struct CodexChatView: View {
     @State private var settings = false
     @State private var enlarged: PresentedImage?
     @State private var recipe: CodexTemplate?
+    @State private var editingDirector: CodexChatSession.Message?
+    @State private var comparingDirector: CodexChatSession.Message?
     @State private var confirmingClear = false
     @State private var replacement: CodexChatSession.Message?
     @State private var focused = false
@@ -55,6 +57,16 @@ struct CodexChatView: View {
         .sheet(item:$enlarged) { item in
             CodexPreviewSheet(image:item.image,save:item.draft.map { draft in { draft.save() } })
         }
+        .sheet(item:$editingDirector) { item in
+            if let canvas, let plan = item.reply?.director {
+                CodexDirectorEditor(item:item,plan:plan,canvas:canvas,session:session)
+            }
+        }
+        .sheet(item:$comparingDirector) { item in
+            if let previous = session.directorParent(of:item) {
+                CodexDirectorComparison(previous:previous,current:item)
+            }
+        }
         .confirmationDialog("开始新对话？",isPresented:$confirmingClear,titleVisibility:.visible) {
             Button("清空对话",role:.destructive) { session.clear(); focused = true }
             Button("取消",role:.cancel) {}
@@ -73,6 +85,8 @@ struct CodexChatView: View {
             if !allowed {
                 enlarged = nil
                 replacement = nil
+                editingDirector = nil
+                comparingDirector = nil
                 session.removeReference()
                 if session.messages.contains(where:{ $0.reference != nil }) { session.clear() }
             }
@@ -81,6 +95,8 @@ struct CodexChatView: View {
             enlarged = nil
             recipe = nil
             replacement = nil
+            editingDirector = nil
+            comparingDirector = nil
             focused = false
             confirmingClear = false
         }
@@ -89,17 +105,24 @@ struct CodexChatView: View {
     private var header: some View {
         HStack(spacing:12) {
             if connection.backend != .builtin {
+                Button {
+                    session.choose(.director)
+                    focused = true
+                } label: {
+                    Label("绘图导演",systemImage:CodexTemplate.director.symbol)
+                        .font(.callout.weight(.semibold)).fixedSize()
+                        .foregroundStyle(session.template == .director ? accent : .primary)
+                }.help(CodexTemplate.director.summary)
                 Button { recipe = session.template } label: {
-                    Label("风格库",systemImage:"square.grid.2x2").font(.callout.weight(.medium))
+                    Label("风格库",systemImage:"square.grid.2x2").font(.callout.weight(.medium)).fixedSize()
                 }.help("查看空白模板、绘图风格和示例提示词")
                 Button {
                     session.choose(.blank)
                     focused = true
                 } label: {
-                    Label("空白模板",systemImage: session.template == .blank ? "checkmark" : "doc")
-                        .font(.callout.weight(.medium)).lineLimit(1)
+                    Image(systemName:session.template == .blank ? "doc.fill" : "doc")
                         .foregroundStyle(session.template == .blank ? accent : .primary)
-                }.help(CodexTemplate.blank.summary)
+                }.help("空白模板 · 原文直发").accessibilityLabel("空白模板")
                 Spacer(minLength:0)
                 Button { confirmingClear = true } label: { Image(systemName:"square.and.pencil") }
                     .help("新对话").disabled(session.applying || (session.messages.isEmpty && !session.hasContent))
@@ -111,7 +134,14 @@ struct CodexChatView: View {
 
     private var chat: some View {
         VStack(spacing:0) {
-            if session.messages.isEmpty { CodexWelcome(template:session.template) { recipe = $0 } }
+            if session.messages.isEmpty && session.template == .director {
+                CodexDirectorWelcome(canvas:canvas) {
+                    if let canvas { session.tryDirector(on:canvas) }
+                } fill: { prompt in
+                    session.choose(.director,fill:prompt)
+                    focused = true
+                }
+            } else if session.messages.isEmpty { CodexWelcome(template:session.template) { recipe = $0 } }
             else { conversation }
             if let error = connection.error {
                 HStack {
@@ -201,7 +231,10 @@ struct CodexChatView: View {
     private func answer(_ item: CodexChatSession.Message, reply: CodexDiagram) -> some View {
         HStack(spacing:6) {
             Label(item.model,systemImage:"sparkles").font(.callout.bold()).foregroundStyle(accent)
-            if item.template.isBlank || item.template == .explainer {
+            if item.template == .director && item.revision > 0 {
+                Text("第 \(item.revision) 版").font(.caption.weight(.medium)).fixedSize()
+                    .padding(.horizontal,7).padding(.vertical,2).background(accent.opacity(0.09),in:Capsule())
+            } else if item.template.isBlank || item.template == .explainer {
                 Text(item.template.title).font(.caption).foregroundStyle(.secondary).fixedSize()
             }
         }
@@ -213,6 +246,8 @@ struct CodexChatView: View {
             DisclosureGroup("Mermaid 源码") {
                 Text(verbatim:chart.source).font(.system(.caption,design:.monospaced)).textSelection(.enabled)
             }.font(.caption).foregroundStyle(.secondary)
+        } else if let plan = reply.director, item.preview != nil {
+            CodexDirectorSummary(item:item,plan:plan)
         } else if !reply.message.isEmpty { Text(verbatim:reply.message).textSelection(.enabled).lineSpacing(3) }
         if item.template == .blank {
             HStack(spacing:12) {
@@ -251,6 +286,37 @@ struct CodexChatView: View {
                 ForEach(preview.checks,id:\.self) { Text($0).fixedSize(horizontal:false,vertical:true) }
             }.font(.caption).foregroundStyle(.secondary)
         }
+        if item.template == .director {
+            directorActions(item,preview:preview)
+        } else {
+            draftTools(item,reply:reply,preview:preview)
+        }
+        placement(item)
+    }
+
+    private func directorActions(_ item: CodexChatSession.Message, preview: CodexCanvas.Preview) -> some View {
+        let current = session.directorID == item.id && session.template == .director &&
+            item.route == connection.runtime.conversationScope
+        return HStack(spacing:10) {
+            Button { editingDirector = item } label: {
+                Label("调整",systemImage:"slider.horizontal.3")
+            }.help("调整问题、结论、重点或固定节点")
+            if session.directorParent(of:item) != nil {
+                Button("对比") { comparingDirector = item }.help("查看与上一版的差异")
+            }
+            if !current {
+                Button("从此版继续") {
+                    session.continueDrawing(item)
+                    focused = true
+                }
+            }
+            Spacer(minLength:0)
+            Button { preview.save() } label: { Image(systemName:"square.and.arrow.down") }
+                .help("另存为可编辑的 .excalidraw")
+        }.font(.callout).buttonStyle(.plain).foregroundStyle(accent).disabled(session.busy)
+    }
+
+    private func draftTools(_ item: CodexChatSession.Message, reply: CodexDiagram, preview: CodexCanvas.Preview) -> some View {
         HStack(spacing:6) {
             if item.mermaid != nil {
                 Label("可编辑流程图",systemImage:"square.on.square.dashed").foregroundStyle(.secondary)
@@ -297,26 +363,43 @@ struct CodexChatView: View {
             Button { preview.save() } label: { Image(systemName:"square.and.arrow.down") }
                 .buttonStyle(.plain).help("另存为 .excalidraw 文件")
         }.font(.caption)
-        if let stamp = item.inserted {
+    }
+
+    @ViewBuilder
+    private func placement(_ item: CodexChatSession.Message) -> some View {
+        let previous = session.directorInsertion(for:item)
+        let standalone = item.template == .director ? previous == nil : session.lastInsert == nil
+        if item.replacedBy != nil, let stamp = session.currentPlacement(of:item).inserted {
             HStack {
-                Label("已插入 · ⌘Z 可撤销",systemImage:"checkmark.circle").foregroundStyle(.secondary)
+                Label("画布已更新到第 \(session.currentPlacement(of:item).revision) 版",systemImage:"arrow.triangle.2.circlepath")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("定位") { if let canvas { session.locate(stamp,on:canvas) } }.buttonStyle(.link)
+            }.font(.callout)
+        } else if let stamp = item.inserted {
+            HStack {
+                Label(item.resumed ? "已关联选区 · 将重新排版" : "已插入 · ⌘Z 可撤销",
+                      systemImage:item.resumed ? "link" : "checkmark.circle").foregroundStyle(.secondary)
                 Spacer()
                 Button("定位") { if let canvas { session.locate(stamp,on:canvas) } }.buttonStyle(.link)
             }.font(.callout)
         } else if let canvas {
             HStack {
-                Button(session.lastInsert == nil && item.reference == nil ? "插入画布" : "新增到画布") {
+                Button(standalone && item.reference == nil ? "插入画布" : "新增到画布") {
                     session.apply(item,canvas:canvas,replace:false)
                 }.buttonStyle(.borderedProminent)
-                if let ref = item.reference {
+                if let previous {
+                    Button("更新第 \(previous.revision) 版") { session.apply(item,canvas:canvas,replace:true) }
+                        .help("只更新此图在画布上的版本，保留未变节点的标识。手动修改过的图不会被覆盖。")
+                } else if let ref = item.reference {
                     Button("替换选区") { replacement = item }.disabled(!ref.canReplace || !canAttach)
                         .help(ref.canReplace ? "只替换消息中引用的原图" : "所选内容被锁定、成组或与外部图形相连")
-                } else if session.lastInsert != nil {
+                } else if item.template != .director && session.lastInsert != nil {
                     Button("替换上一版") { session.apply(item,canvas:canvas,replace:true) }
                         .help("仅替换上一次插入且未手动改动的图形")
                 }
             }.disabled(session.busy)
-            if item.reference?.canReplace == false {
+            if previous == nil && item.reference?.canReplace == false {
                 Text("选区包含受保护的图形或外部连接，可将新图插入旁边。").font(.caption).foregroundStyle(.secondary)
             }
         }

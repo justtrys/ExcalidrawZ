@@ -42,6 +42,66 @@ enum RuntimeTests {
         print("PASS blank drawing supports wrapped and direct Mermaid or JSON, preserves raw replies, blocks active markup")
     }
 
+    private static func director(_ runtime: CodexRuntime) async throws {
+        let plan = CodexDirector.example
+        let encoded = try JSONEncoder().encode(plan)
+        let result = try CodexRuntime.response(encoded,template:.director)
+        let wrapped = try CodexRuntime.response(Data(("「预览」" + String(decoding:encoded,as:UTF8.self)).utf8),template:.director)
+        precondition(result == wrapped && result.director == plan && result.layout == .flow)
+        precondition(result.nodes.first(where:{ $0.id == "database" })?.column == 1)
+        precondition(result.nodes.first(where:{ $0.id == "write" })?.column == 2)
+        precondition(result.nodes.filter { $0.color == .green }.map(\.id) == [plan.focus])
+        let ordinary = try CodexDiagram.decode(JSONEncoder().encode(result))
+        precondition(ordinary.director == nil && ordinary.nodes == result.nodes)
+        let history = [CodexRuntime.Turn(prompt:"NEVER-FORWARD",reply:ordinary)]
+        let context = CodexDirector.Context(base:result,pinned:["query"],notes:["核对分支"])
+        let body = try CodexRuntime.requestText(prompt:"请精简",history:history,selection:"选区参考",
+            imageCount:1,selectionHasImage:true,template:.director,direction:"偏好",directing:context)
+        for expected in ["请精简","选区参考","偏好","核对分支",plan.title,"\"preserve\":[\"query\"]"] {
+            precondition(body.contains(expected))
+        }
+        precondition(!body.contains("NEVER-FORWARD"))
+        let fresh = try CodexRuntime.requestText(prompt:"画一个新主题",history:history,selection:nil,
+            imageCount:0,selectionHasImage:false,template:.director,direction:"")
+        precondition(!fresh.contains(plan.title) && !fresh.contains("NEVER-FORWARD"))
+        let wire = CodexRuntime.WorksRequest(runtime:runtime,prompt:body,imageCount:1,template:.director)
+        precondition(wire.operation == "director" && wire.schema == CodexDirector.schema)
+        let schema = try JSONSerialization.jsonObject(with:Data(CodexDirector.schema.utf8)) as! [String:Any]
+        precondition((schema["required"] as? [String])?.contains("sections") == true)
+        let serialized = String(decoding:encoded,as:UTF8.self)
+        for malformed in [serialized.replacingOccurrences(of:"发起查询",with:"改写被固定的节点"),
+                          serialized.replacingOccurrences(of:"\"focus\":\"hit\"",with:"\"focus\":\"absent\""),
+                          serialized.replacingOccurrences(of:"\"id\":\"answer\"",with:"\"id\":\"hit\""),
+                          serialized.replacingOccurrences(of:"\"from\":\"hit\"",with:"\"from\":\"absent\""),
+                          serialized.replacingOccurrences(of:"\"sequence\"",with:"\"matrix\""),
+                          String(repeating:"0",count:128001)] {
+            precondition((try? CodexDirector.decode(Data(malformed.utf8),context:context)) == nil)
+        }
+        var edit = plan
+        edit.focus = "database"
+        let updated = try CodexDirector.compose(edit,context:context)
+        precondition(updated.nodes.map(\.column) == result.nodes.map(\.column))
+        precondition(CodexDirector.changes(from:plan,to:edit).count == 1)
+        for relation in CodexDirector.Relation.allCases {
+            let source = try CodexExplainer.example(relation.layout)
+            let rows = Dictionary(grouping:source.nodes,by:\.row)
+            let sections = rows.keys.sorted().map { r in
+                CodexDirector.Section(name:"分组 \(r)",nodes:rows[r]!.sorted { $0.column < $1.column }.map {
+                    CodexDirector.Item(id:$0.id,label:$0.label,detail:$0.detail ?? "",shape:$0.shape)
+                })
+            }
+            let candidate = CodexDirector.Plan(title:source.title!,subtitle:source.subtitle!,message:"查看所选重点",
+                relation:relation,focus:source.nodes[0].id,headers:relation == .matrix ? source.groups! : [],
+                sections:sections,edges:source.edges)
+            let graph = try CodexDirector.compose(candidate)
+            let rendered = try await CodexExplainer.render(graph,palette:.studio)
+            precondition(graph.layout == relation.layout && !rendered.roles.isEmpty)
+            precondition(Set(rendered.roles.values).count == rendered.roles.count)
+            precondition(graph.edges == source.edges && graph.nodes.count == source.nodes.count)
+        }
+        print("PASS director semantic contract, scope, spatial alignment, content pins, five compositions and emphasis")
+    }
+
     private static func explainer(_ runtime: CodexRuntime) async throws {
         let args: (CodexTemplate) throws -> String = { template in
             try CodexRuntime.requestText(prompt:"TASK",history:[],selection:"REFERENCE",imageCount:0,
@@ -171,6 +231,7 @@ enum RuntimeTests {
         print("PASS exact raw Codex stdin, Works request, explicit selection, literal JSON and style-free drawing")
         try drawingResponses(runtime)
         try await explainer(runtime)
+        try await director(runtime)
 
         let cli = CodexRuntime(executable:URL(fileURLWithPath:"CodexBuild/Tests/mock-codex").path)
         let catalog = try await cli.catalog()
@@ -195,7 +256,9 @@ enum RuntimeTests {
         config.select("--unexpected")
         config.chooseEffort("xhigh")
         precondition(config.selected == text && config.effort.isEmpty)
-        precondition(config.template == .styled(.auto))
+        precondition(config.template == .director)
+        defaults.set("auto",forKey:"CodexChat.style")
+        precondition(CodexConnection(defaults:defaults).template == .styled(.auto))
         defaults.set("platform",forKey:"CodexChat.style")
         precondition(CodexConnection(defaults:defaults).template == .styled(.platform))
         config.template = .blank
