@@ -98,7 +98,7 @@ struct CodexSettings: View {
                         .onChange(of:connection.direction) { _,text in
                             if text.count > 600 { connection.direction = String(text.prefix(600)) }
                         }
-                    Text("绘图偏好按运行时保存，仅用于自动风格和图形模板。空白模板与空白绘图不发送偏好或历史。图片和选区只在你附加时发送。")
+                    Text("绘图偏好按运行时保存，用于技术讲解、自动风格和图形模板。空白模板与空白绘图不发送偏好或历史。图片和选区只在你附加时发送。")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
             } else {

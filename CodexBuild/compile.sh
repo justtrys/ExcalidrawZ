@@ -7,7 +7,9 @@ export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/modules"
 if [[ "${CODEX_CANVAS_TEST:-}" == "1" ]]; then
     options=(-Xswiftc -Onone)
 else
-    options=(--scratch-path "$PWD/.build/native/production" -Xswiftc -Osize
+    configuration=production
+    if [[ "${CODEX_EXPLAINER_PREVIEW:-}" == "1" ]]; then configuration=preview; fi
+    options=(--scratch-path "$PWD/.build/native/$configuration" -Xswiftc -Osize
              -Xswiftc -file-prefix-map -Xswiftc "$PWD=." -Xcc "-ffile-prefix-map=$PWD=.")
 fi
 swift build --package-path .build/native --disable-sandbox \

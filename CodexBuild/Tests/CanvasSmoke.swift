@@ -196,6 +196,36 @@ enum CanvasSmoke {
             if let sample = try? Data(contentsOf:dir.appendingPathComponent("saved-render.json")) {
                 try await exportTest(CodexDiagram.decode(sample),"saved-render")
             }
+            // Exercise the same native renderer for the learning gallery and the chat.
+            func exportLesson(_ graph:CodexDiagram,_ name:String) async throws {
+                let preview = try await canvas.explainerPreview(graph,palette:.studio)
+                guard let tiff = preview.image.tiffRepresentation, let bitmap = NSBitmapImageRep(data:tiff) else {
+                    throw CodexIssue.problem("blank technical explainer preview")
+                }
+                try bitmap.representation(using:.png,properties:[:])?.write(to:dir.appendingPathComponent(name+".png"))
+                try preview.drawingData().write(to:dir.appendingPathComponent(name+".excalidraw"))
+                let elements = try JSONSerialization.jsonObject(with:Data(preview.elements.utf8)) as! [[String:Any]]
+                let arrows = elements.filter { $0["type"] as? String == "arrow" }
+                let text = elements.compactMap { $0["text"] as? String }.joined().filter { !$0.isWhitespace }
+                let retained = graph.nodes.flatMap { [$0.label,$0.detail ?? ""] } + graph.edges.map(\.label)
+                try require(retained.filter { !$0.isEmpty }.allSatisfy { text.contains($0.filter { !$0.isWhitespace }) }
+                    && arrows.count == graph.edges.count && arrows.allSatisfy {
+                        $0["startBinding"] is [String:Any] && $0["endBinding"] is [String:Any]
+                    },name+" native text, directions and bindings")
+            }
+            for lesson in CodexExplainer.layouts {
+                try await exportLesson(CodexExplainer.example(lesson),"lesson-" + lesson.rawValue)
+            }
+            if let input = UserDefaults.standard.string(forKey:"EZTestFixtures"), !input.isEmpty {
+                let folder = URL(fileURLWithPath:input,isDirectory:true)
+                let plans = try FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)
+                    .filter { $0.lastPathComponent.hasSuffix(".plan.json") }
+                    .sorted { $0.lastPathComponent < $1.lastPathComponent }
+                for path in plans {
+                    let name = path.deletingPathExtension().deletingPathExtension().lastPathComponent
+                    try await exportLesson(CodexDiagram.decode(Data(contentsOf:path)),name)
+                }
+            }
             if FileManager.default.fileExists(atPath:dir.appendingPathComponent("gallery-only").path) {
                 note("PASS done")
                 exit(0)
@@ -233,6 +263,94 @@ enum CanvasSmoke {
             try shot(CodexGallerySheet(template:.blank,canvas:nil,use:{_,_,_ in}),"blank-sheet",906,565)
             try shot(CodexGallerySheet(template:.drawing,canvas:nil,use:{_,_,_ in}),"drawing-sheet",906,565)
             if !worksCLI && !liveCLI {
+                session.choose(.explainer)
+                _ = try await CodexGallery.shared.render(.init(style:.flow,palette:.studio,explainer:true),canvas:canvas)
+                try shot(CodexGallerySheet(template:.explainer,canvas:canvas,use:{_,_,_ in}),"lesson-gallery",906,642)
+                let example = try CodexExplainer.example(.flow)
+                session.input = String(decoding:try JSONEncoder().encode(example),as:UTF8.self)
+                try require(session.canPreviewPlan,"explainer accepts local JSON")
+                // This backend cannot send without a selected model. A recognized
+                // plan must use only the local path even for keyboard submission.
+                try render("lesson-paste")
+                session.send(runtime:CodexRuntime(backend:.works),canvas:canvas,palette:.studio)
+                try await waitFor { !session.busy }
+                guard let local = session.messages.last, local.preview != nil else {
+                    throw CodexIssue.problem(session.messages.last?.issue ?? "missing local explainer preview")
+                }
+                let history = CodexChatSession.history(session.messages,for:cli)
+                let blankCanvas = try await elements().isEmpty
+                try require(local.local && history.isEmpty && blankCanvas,"local explainer stays out of history and leaves canvas untouched")
+                try render("lesson-local")
+                session.redraw(local,as:.auto,palette:.monochrome,on:canvas)
+                try await waitFor { !session.busy }
+                guard let recolored = session.messages.last, recolored.palette == .monochrome, recolored.style == .auto
+                else { throw CodexIssue.problem("technical explainer lost after recoloring") }
+                session.apply(recolored,canvas:canvas,replace:false)
+                try await waitFor { !session.busy }
+                try await Task.sleep(nanoseconds:380_000_000)
+                let active = try await elements()
+                let lessonLinks = active.filter { $0["type"] as? String == "arrow" }
+                try require(lessonLinks.count == example.edges.count && lessonLinks.allSatisfy {
+                    $0["startBinding"] is [String:Any] && $0["endBinding"] is [String:Any]
+                },"explainer preview inserted with native endpoint bindings")
+                try await core.performUndo()
+                try await Task.sleep(nanoseconds:450_000_000)
+                try require(try await elements().isEmpty,"single undo removes complete explainer")
+                try await core.performRedo()
+                try await Task.sleep(nanoseconds:380_000_000)
+                let moved = try await core.webView.callAsyncJavaScript("""
+                    const h = window.excalidrawZHelper;
+                    const list = h.getElements();
+                    const link = list.find(e=>e.type==="arrow" && e.startBinding && e.endBinding);
+                    const owner = list.find(e=>e.id===link?.startBinding?.elementId);
+                    const caption = list.find(e=>e.containerId===owner?.id && e.type==="text");
+                    if (!link || !owner || !caption) return "missing";
+                    const original = [owner.x,caption.x,link.x+link.points[0][0]];
+                    h.setSelectedElementIds([owner.id]);
+                    await new Promise(done=>setTimeout(done,160));
+                    const target = document.querySelector(".excalidraw canvas") || document.body;
+                    for (const type of ["keydown","keyup"])
+                        target.dispatchEvent(new KeyboardEvent(type,{key:"ArrowRight",code:"ArrowRight",
+                            keyCode:39,which:39,shiftKey:true,bubbles:true,cancelable:true}));
+                    await new Promise(done=>setTimeout(done,260));
+                    const now = new Map(h.getElements().map(e=>[e.id,e]));
+                    const arrow = now.get(link.id);
+                    const dx = now.get(owner.id).x-original[0], tx = now.get(caption.id).x-original[1];
+                    const ax = arrow.x+arrow.points[0][0]-original[2];
+                    return dx>0 && Math.abs(dx-tx)<1 && Math.abs(dx-ax)<2 &&
+                        arrow.startBinding?.elementId===owner.id ? "ok" : JSON.stringify([dx,tx,ax]);
+                    """,arguments:[:],contentWorld:.page) as? String
+                try require(moved == "ok","moving a node also moves its caption and arrow endpoint · \(moved ?? "no result")")
+                try await core.performUndo()
+                try await Task.sleep(nanoseconds:350_000_000)
+                try await core.performUndo()
+                try await Task.sleep(nanoseconds:350_000_000)
+                try require(try await elements().isEmpty,"undo the move and insertion independently")
+                var broken = try CodexExplainer.example(.experiment)
+                broken.groups = []
+                session.input = String(decoding:try JSONEncoder().encode(broken),as:UTF8.self)
+                session.previewPlan(on:canvas,palette:.studio)
+                try await waitFor { !session.busy }
+                let safe = try await elements().isEmpty
+                try require(session.messages.last?.issue != nil && session.messages.last?.preview == nil && safe,
+                            "malformed explainer is recoverable and never applied")
+                session.clear()
+                session.choose(.explainer)
+                session.input = "讲解偏好是如何写入和读取的"
+                session.send(runtime:cli,canvas:canvas,model:model)
+                try await waitFor { !session.busy }
+                try require(session.messages.last?.preview != nil && session.messages.last?.reply == example,
+                            "mock model returns an editable explainer through the structured chat route")
+                try render("lesson-chat")
+                session.clear()
+                session.choose(.explainer)
+                session.input = "预览分层架构"
+                session.send(runtime:cli,canvas:canvas,model:model)
+                try await waitFor { !session.busy }
+                try require(session.messages.last?.mermaid != nil && session.messages.last?.preview != nil,
+                            "explainer recovers a single Mermaid reply instead of displaying raw code")
+                session.clear()
+                session.choose(.styled(.auto))
                 let text = "  项目 A\n    保留缩进，还有 {\"mode\":\"test\"}  \n"
                 session.input = text
                 session.choose(.styled(.paper), fill:CodexStyle.paper.example)

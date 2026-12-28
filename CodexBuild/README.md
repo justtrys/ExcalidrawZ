@@ -13,6 +13,30 @@
 
 </details>
 
+## 技术讲解预览
+
+在聊天输入框的模板菜单或「风格库 → 技术讲解」选择该模式。写出读者要回答的问题，再补充材料。选中示例只会更新本地预览。点「使用技术讲解」后可输入自己的问题，点「填入提示词」则会把示例文字放进聊天框。发送时由所选服务根据实际问题决定构图。图片和选区仍需主动附加。
+
+- 五种构图包括机制与反馈、路径对照、诊断矩阵、分层架构和耗时对比。结构化图稿由 [Skill 中的图稿约定](Skills/excalidraw-explainer/references/contract.md) 定义。组名、行列方向与时间单位属于图稿语义，预览菜单换色会保留这些关系。
+- 在技术讲解模式下，单独粘贴完整的图稿 JSON，看到「已识别图稿 · 仅在本机处理」后点击本地预览或按 ⌘↩。这条消息不会写入模型历史。带选区、附件或附加说明的普通请求仍按界面所示交给模型。复制图稿的按钮复制生成时的结构，不包括后续在画布上的手动修改。
+- 聊天预览支持放大、另存、插入或替换。改变画布需要用户操作。若收到单段 Mermaid 流程图，使用已有受限转换器，保留原流程图的布局。两种空白模式保持原有行为。
+- 每张讲解图最多 6 列、8 行、48 节点和 72 条边。分层图支持一层行分组，密集的嵌套系统可分别绘制总览和细节。耗时对比只绘制同单位非负总量，测量条件仍需对照资料核实。
+
+### 开发与验证
+
+[便携 Skill](Skills/excalidraw-explainer/SKILL.md) 可单独使用 Node.js 18+ 出图。应用随包携带相同的绘图约定、示例和渲染模块，使用系统 JavaScriptCore 运行固定代码。图稿作为参数传入，桌面端不依赖 Node.js 绘图或外部 Skill 安装。修改共享规则后重新打包。
+
+在已有本地依赖的仓库根目录可运行下列命令。画布测试默认使用模拟运行时。将 `CODEX_EXPLAINER_FIXTURES` 指向只含测试材料的目录可附加 `*.plan.json` 样例。
+
+```sh
+bash CodexBuild/Tests/run.sh
+bash CodexBuild/Tests/run.sh --canvas
+CODEX_EXPLAINER_PREVIEW=1 bash CodexBuild/compile.sh
+CODEX_EXPLAINER_PREVIEW=1 /usr/bin/python3 CodexBuild/bundle.py
+```
+
+最后两条命令需连续执行。预览构建位于 `.build/preview-dist/ExcalidrawZ Explainer Preview.app`，使用独立标识 `io.github.justtrys.ExcalidrawZCodex.explainerpreview`、资料库和本地端口。预览构建沿用基线版本号。正式打包前请先按项目原有流程重新编译正式配置。
+
 ## 2.7.3 空白绘图预览
 
 「空白绘图」会要求 Codex 和滴普 Works 把图形写入节点和连线。如果回复中只有一个 Mermaid 流程图，聊天栏会保留说明、折叠源码并在本机生成可编辑预览。点击「插入画布」才会写入，可用 ⌘Z 一次撤销。也可以放大查看或另存为 .excalidraw。

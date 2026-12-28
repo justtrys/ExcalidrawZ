@@ -85,6 +85,16 @@ test('blank drawing asks for nodes and forwards Mermaid decisions intact to Swif
   assert.equal(await generate({llm},{...request,operation:'drawing'},await menu()),reply)
 })
 
+test('explainer preserves a Mermaid decision for the native fallback', async () => {
+  const reply = 'flowchart LR\n A{通过？} -->|通过| B'
+  const llm = {async *stream(options) {
+    assert.match(options.messages[0].content[0].text,/JSON Schema/)
+    yield {type:'text-delta',text:reply}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }}
+  assert.equal(await generate({llm},{...request,operation:'explainer'},await menu()),reply)
+})
+
 test('verbatim sends exactly the author text, with no schema, wrapper or hidden messages', async () => {
   const prompt = '  \n\t{"message":"🌿"}\n  说明 e\u0301\r\n   '
   const literal = '  [42]\n{"nodes":[],"edges":[]}\n'

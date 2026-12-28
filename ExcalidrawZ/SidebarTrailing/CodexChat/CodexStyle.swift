@@ -6,12 +6,14 @@ import Foundation
 enum CodexTemplate: Hashable, Identifiable, Sendable {
     case blank
     case drawing
+    case explainer
     case styled(CodexStyle)
 
     init(saved: String?) {
         switch saved {
         case "blank": self = .blank
         case "drawing": self = .drawing
+        case "explainer": self = .explainer
         default: self = .styled(CodexStyle(rawValue: saved ?? "") ?? .auto)
         }
     }
@@ -20,6 +22,7 @@ enum CodexTemplate: Hashable, Identifiable, Sendable {
         switch self {
         case .blank: "blank"
         case .drawing: "drawing"
+        case .explainer: "explainer"
         case .styled(let style): style.rawValue
         }
     }
@@ -28,13 +31,13 @@ enum CodexTemplate: Hashable, Identifiable, Sendable {
         return .auto
     }
     var isBlank: Bool {
-        if case .styled = self { return false }
-        return true
+        self == .blank || self == .drawing
     }
     var title: String {
         switch self {
         case .blank: "空白模板"
         case .drawing: "空白绘图"
+        case .explainer: "技术讲解"
         case .styled(let style): style.title
         }
     }
@@ -42,6 +45,7 @@ enum CodexTemplate: Hashable, Identifiable, Sendable {
         switch self {
         case .blank: "doc"
         case .drawing: "pencil.and.outline"
+        case .explainer: "rectangle.on.rectangle.angled"
         case .styled(let style): style.symbol
         }
     }
@@ -49,6 +53,7 @@ enum CodexTemplate: Hashable, Identifiable, Sendable {
         switch self {
         case .blank: "只发原文和你附加的资料，不加提示词、历史或绘图偏好。回复按原文显示。"
         case .drawing: "仅要求可编辑的绘图格式，不添加风格、历史或绘图偏好。"
+        case .explainer: "围绕一个问题，按内容选用机制、对照、矩阵、架构或耗时图。支持本地预览图稿。"
         case .styled(let style): style.summary
         }
     }

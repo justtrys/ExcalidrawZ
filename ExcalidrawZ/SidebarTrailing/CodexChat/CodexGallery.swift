@@ -34,6 +34,7 @@ final class CodexGallery: ObservableObject {
     struct Key: Hashable {
         let style: CodexStyle
         let palette: CodexPalette
+        var explainer = false
     }
 
     // Keep only three full-sized built-in previews. A presented sheet retains
@@ -46,7 +47,12 @@ final class CodexGallery: ObservableObject {
 
     func render(_ key: Key, canvas: CodexCanvas) async throws -> CodexCanvas.Preview {
         if let preview = cached(key) { return preview }
-        let preview = try await canvas.preview(key.style.exampleDiagram, style: key.style, palette: key.palette)
+        let preview: CodexCanvas.Preview
+        if key.explainer {
+            preview = try await canvas.explainerPreview(CodexExplainer.example(key.style),palette:key.palette)
+        } else {
+            preview = try await canvas.preview(key.style.exampleDiagram,style:key.style,palette:key.palette)
+        }
         try Task.checkCancellation()
         recent.removeAll { $0.0 == key }
         recent.insert((key, preview), at: 0)
@@ -87,11 +93,23 @@ struct CodexWelcome: View {
                 VStack(alignment:.leading,spacing:7) {
                     Text(template == .blank ? "写下你的想法" : "想画点什么？")
                         .font(.system(size:23,weight:.bold))
-                    Text(template.isBlank ? template.summary :
+                    Text(template.isBlank || template == .explainer ? template.summary :
                          "描述想法、粘贴图片，或框选画布上的图形继续修改。")
                         .foregroundStyle(.secondary).font(.callout).lineSpacing(2)
                         .fixedSize(horizontal:false,vertical:true)
                 }.padding(.top,10)
+                Button { open(.explainer) } label: {
+                    HStack(spacing:9) {
+                        Image(systemName:CodexTemplate.explainer.symbol).font(.title3)
+                        VStack(alignment:.leading,spacing:3) {
+                            Text("技术讲解").font(.headline)
+                            Text("从一个问题开始，查看五种构图").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName:"chevron.right")
+                    }.padding(11).background(CodexStyle.auto.accent.opacity(0.08),in:RoundedRectangle(cornerRadius:11))
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
                 Picker("风格示例",selection:$dense) {
                     Text("三段式架构").tag(true)
                     Text("常用图形").tag(false)
@@ -136,7 +154,7 @@ struct CodexWelcome: View {
 struct CodexGallerySheet: View {
     private let gallery = CodexGallery.shared
     @Environment(\.dismiss) private var dismiss
-    private enum Category { case blank, dense, essentials }
+    private enum Category { case blank, explainer, dense, essentials }
     @State private var template: CodexTemplate
     @State private var palette: CodexPalette
     @State private var blankDraft = ""
@@ -156,16 +174,21 @@ struct CodexGallerySheet: View {
         self.use = use
     }
 
-    private var style: CodexStyle { template.style }
-    @State private var prompts = [CodexStyle:String]()
+    @State private var lesson: CodexStyle = .flow
+    private var explaining: Bool { template == .explainer }
+    private var style: CodexStyle { explaining ? lesson : template.style }
+    private var dense: Bool { !explaining && style.isTriptych }
+    private var sampleTitle: String { explaining ? CodexExplainer.title(style) : style.title }
+    private var promptKey: String { explaining ? "explainer/" + style.id : style.id }
+    @State private var prompts = [String:String]()
     @State private var subject = ""
     @State private var enlarged = false
     private var styles: [CodexStyle] { style.isTriptych ? CodexStyle.triptychs : CodexStyle.essentials }
-    private var currentPrompt: String { prompts[style] ?? style.example }
+    private var currentPrompt: String { prompts[promptKey] ?? (explaining ? CodexExplainer.examplePrompt(style) : style.example) }
     @State private var full: (CodexGallery.Key, CodexCanvas.Preview)?
     @State private var error: String?
     @State private var retry = 0
-    private var key: CodexGallery.Key { .init(style: style, palette: palette) }
+    private var key: CodexGallery.Key { .init(style:style,palette:palette,explainer:explaining) }
     private var preview: CodexCanvas.Preview? {
         full?.0 == key ? full?.1 : gallery.cached(key)
     }
@@ -192,10 +215,11 @@ struct CodexGallerySheet: View {
     }
     private var category: Binding<Category> {
         Binding(get:{
-            template.isBlank ? .blank : (style.isTriptych ? .dense : .essentials)
+            template.isBlank ? .blank : (explaining ? .explainer : (dense ? .dense : .essentials))
         }, set:{ next in
             switch next {
             case .blank: template = blankChoice
+            case .explainer: template = .explainer
             case .dense: template = .styled(.paper)
             case .essentials: template = .styled(.flow)
             }
@@ -214,10 +238,17 @@ struct CodexGallerySheet: View {
             HStack(spacing:6) {
                 Picker("模板分类",selection:category) {
                     Text("空白模板").tag(Category.blank)
+                    Text("技术讲解").tag(Category.explainer)
                     Text("三段式").tag(Category.dense)
                     Text("常用").tag(Category.essentials)
-                }.labelsHidden().pickerStyle(.segmented).frame(width:216).padding(.trailing,5)
-                if !template.isBlank {
+                }.labelsHidden().pickerStyle(.segmented).frame(width:282).padding(.trailing,5)
+                if explaining {
+                    Picker("示例构图",selection:$lesson) {
+                        ForEach(CodexExplainer.layouts) { item in
+                            Text(CodexExplainer.title(item)).tag(item)
+                        }
+                    }.labelsHidden().pickerStyle(.segmented)
+                } else if !template.isBlank {
                     ForEach(styles) { item in
                         Button { template = .styled(item) } label: {
                             HStack(spacing:4) { Image(systemName:item.symbol); Text(item.title).lineLimit(1) }
@@ -233,9 +264,9 @@ struct CodexGallerySheet: View {
             else { recipeEditor }
         }.padding(20).frame(width:874)
             .sheet(isPresented:$enlarged) {
-                if let preview { CodexPreviewSheet(image:preview.image,save:{ preview.save(name:style.title) }) }
+                if let preview { CodexPreviewSheet(image:preview.image,save:{ preview.save(name:sampleTitle) }) }
             }
-            .task(id:[canvas?.fileID ?? "",template.id,palette.rawValue,String(retry)]) { await loadPreview() }
+            .task(id:[canvas?.fileID ?? "",template.id,style.id,palette.rawValue,String(retry)]) { await loadPreview() }
     }
 
     private var palettePicker: some View {
@@ -341,7 +372,7 @@ struct CodexGallerySheet: View {
                     Button("重试") { retry &+= 1 }
                 }
             } else { ProgressView() }
-        }.frame(maxWidth:.infinity).frame(height:style.isTriptych ? 323 : 294)
+        }.frame(maxWidth:.infinity).frame(height:dense ? 323 : 294)
             .background(.white,in:RoundedRectangle(cornerRadius:14))
             .overlay(alignment:.bottomTrailing) {
                 Button { enlarged = true } label: {
@@ -350,43 +381,43 @@ struct CodexGallerySheet: View {
             }
         HStack(spacing:6) {
             Text("提示词").font(.headline)
-            Text("· " + style.summary).font(.callout).foregroundStyle(.secondary)
+            Text(explaining ? "· 示例仅在本机预览。发送时根据你的问题选择构图。" : "· " + style.summary).font(.callout).foregroundStyle(.secondary)
             Spacer()
-            if style.isTriptych {
+            if dense {
                 Menu("切换场景") {
                     ForEach(style.briefs) { brief in
-                        Button { prompts[style] = brief.content } label: {
+                        Button { prompts[promptKey] = brief.content } label: {
                             if currentPrompt == brief.content { Label(brief.title,systemImage:"checkmark") }
                             else { Text(brief.title) }
                         }
                     }
                 }.menuStyle(.borderlessButton).fixedSize().help("选择另一个提示词，预览仍为原始样例")
             }
-            Button("恢复示例") { prompts[style] = nil }.buttonStyle(.link).disabled(prompts[style] == nil)
+            Button("恢复示例") { prompts[promptKey] = nil }.buttonStyle(.link).disabled(prompts[promptKey] == nil)
         }
-        if style.isTriptych {
+        if dense {
             HStack(spacing:8) {
                 TextField("输入你的主题，例如，多模态商品搜索",text:$subject).textFieldStyle(.roundedBorder)
-                    .onSubmit { if !subject.isEmpty { prompts[style] = style.prompt(for:subject) } }
-                Button("套用主题") { prompts[style] = style.prompt(for:subject) }
+                    .onSubmit { if !subject.isEmpty { prompts[promptKey] = style.prompt(for:subject) } }
+                Button("套用主题") { prompts[promptKey] = style.prompt(for:subject) }
                     .disabled(subject.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                Button("改用选区或参考图") { prompts[style] = style.prompt(for:"") }
+                Button("改用选区或参考图") { prompts[promptKey] = style.prompt(for:"") }
                     .help("改写为参考素材提示词。返回聊天后，引用选区或附图再发送。")
             }
         }
-        TextField("编辑提示词",text:Binding(get:{ currentPrompt },set:{ prompts[style] = $0 }),
+        TextField("编辑提示词",text:Binding(get:{ currentPrompt },set:{ prompts[promptKey] = $0 }),
                   axis:.vertical)
             .textFieldStyle(.plain).font(.body).lineLimit(4...5).padding(10)
             .background(.background,in:RoundedRectangle(cornerRadius:9))
         HStack {
-            Button("另存为 .excalidraw…") { preview?.save(name:style.title) }
+            Button("另存为 .excalidraw…") { preview?.save(name:sampleTitle) }
                 .disabled(preview == nil)
             Button("复制提示词") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(currentPrompt,forType:.string)
             }
             Spacer()
-            Button("只用风格") { use(template,palette,nil); dismiss() }
+            Button(explaining ? "使用技术讲解" : "只用风格") { use(template,palette,nil); dismiss() }
             Button("填入提示词") { use(template,palette,currentPrompt); dismiss() }
                 .disabled(currentPrompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 .keyboardShortcut(.defaultAction)

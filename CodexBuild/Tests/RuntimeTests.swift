@@ -42,6 +42,45 @@ enum RuntimeTests {
         print("PASS blank drawing supports wrapped and direct Mermaid or JSON, preserves raw replies, blocks active markup")
     }
 
+    private static func explainer(_ runtime: CodexRuntime) async throws {
+        let args: (CodexTemplate) throws -> String = { template in
+            try CodexRuntime.requestText(prompt:"TASK",history:[],selection:"REFERENCE",imageCount:0,
+                                         selectionHasImage:false,template:template,direction:"DIRECTION")
+        }
+        let body = try args(.explainer)
+        let rules = try CodexExplainer.rules()
+        precondition(body.contains(rules) && body.contains("TASK") && body.contains("REFERENCE") && body.contains("DIRECTION"))
+        for option in [CodexTemplate.blank,.drawing,.styled(.auto),.styled(.experiment)] {
+            let other = try args(option)
+            precondition(!other.contains(rules))
+        }
+        precondition(CodexTemplate(saved:"explainer") == .explainer && !CodexTemplate.explainer.isBlank)
+        let wire = CodexRuntime.WorksRequest(runtime:runtime,prompt:body,imageCount:0,template:.explainer)
+        precondition(wire.operation == "explainer" && wire.schema == CodexDiagram.schema)
+        let code = CodexDiagram(message:"flowchart LR\nA-->B",nodes:[],edges:[])
+        for data in [try JSONEncoder().encode(code),Data(code.message.utf8)] {
+            let recovered = try CodexRuntime.response(data,template:.explainer)
+            precondition(recovered.nodes.isEmpty && CodexMermaid(recovered.message) != nil)
+        }
+        for layout in CodexExplainer.layouts {
+            let example = try CodexExplainer.example(layout)
+            let trip = try CodexRuntime.response(JSONEncoder().encode(example),template:.explainer)
+            precondition(trip == example && trip.layout == layout && !CodexExplainer.examplePrompt(layout).isEmpty)
+            for palette in CodexPalette.allCases {
+                let result = try await CodexExplainer.render(trip,palette:palette)
+                let objects = try JSONSerialization.jsonObject(with:Data(result.elements.utf8)) as! [[String:Any]]
+                precondition(result.warnings.isEmpty)
+                precondition(objects.filter { $0["type"] as? String == "arrow" }.count == trip.edges.count)
+                precondition(!objects.contains { $0["type"] as? String == "image" })
+            }
+        }
+        var incorrect = try CodexExplainer.example(.timeline)
+        incorrect.subtitle = ""
+        let failed = try? await CodexExplainer.render(incorrect,palette:.studio)
+        precondition(failed == nil)
+        print("PASS technical explainer contract isolation, Works envelope, five native layouts, four palettes and missing measurement context guard")
+    }
+
     @MainActor
     static func main() async throws {
         setbuf(stdout,nil)
@@ -131,6 +170,7 @@ enum RuntimeTests {
         precondition((try? CodexRuntime.response(Data(repeating:65,count:128001),template:.blank)) == nil)
         print("PASS exact raw Codex stdin, Works request, explicit selection, literal JSON and style-free drawing")
         try drawingResponses(runtime)
+        try await explainer(runtime)
 
         let cli = CodexRuntime(executable:URL(fileURLWithPath:"CodexBuild/Tests/mock-codex").path)
         let catalog = try await cli.catalog()

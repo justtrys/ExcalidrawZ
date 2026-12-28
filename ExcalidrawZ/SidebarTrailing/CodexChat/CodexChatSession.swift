@@ -186,9 +186,30 @@ final class CodexChatSession: ObservableObject {
         let route = runtime.conversationScope
         // A raw turn stays private to that send, even after switching back
         // to a style that normally includes previous turns.
-        return messages.filter { $0.route == route && !$0.template.isBlank }.compactMap { item in
+        return messages.filter { !$0.local && $0.route == route && !$0.template.isBlank }.compactMap { item in
             item.reply.map { CodexRuntime.Turn(prompt:item.prompt,reply:$0) }
         }
+    }
+
+    var canPreviewPlan: Bool {
+        guard template == .explainer, images.isEmpty, reference == nil, !waitingForSelection,
+              input.utf8.count <= 128_000 else { return false }
+        return input.drop(while:{ $0.isWhitespace }).first == "{" &&
+            input.contains("\"nodes\"") && input.contains("\"edges\"")
+    }
+
+    func previewPlan(on canvas: CodexCanvas, palette: CodexPalette) {
+        guard canPreviewPlan, !busy, !importing, !capturing else { return }
+        do {
+            let plan = try CodexDiagram.decode(Data(input.utf8))
+            guard !plan.nodes.isEmpty else { throw CodexIssue.problem("本地图稿中没有可编辑的节点。") }
+            let item = Message(prompt:input,model:"本地预览",route:"",images:[],reference:nil,
+                               withSnapshot:false,template:.explainer,style:.auto,palette:palette,
+                               reply:plan,local:true)
+            input = ""
+            messages.append(item)
+            redraw(item,as:.auto,on:canvas)
+        } catch { issue = error.localizedDescription }
     }
 
     var pastedChart: CodexMermaid? {
@@ -208,6 +229,8 @@ final class CodexChatSession: ObservableObject {
 
     func send(runtime: CodexRuntime, canvas: CodexCanvas, palette: CodexPalette = .studio, direction: String = "", model: CodexModel? = nil) {
         guard !busy, !importing, !capturing, hasContent else { return }
+        // A complete pasted plan is local even when submitted from the keyboard.
+        if canPreviewPlan { previewPlan(on:canvas,palette:palette); return }
         if runtime.backend == .works, model == nil || model?.model != runtime.model {
             issue = "请先在滴普 Works 列表中选择可用模型。"
             return
@@ -252,11 +275,15 @@ final class CodexChatSession: ObservableObject {
                 guard canvas.fileState.currentActiveFile?.id == canvas.fileID, token == requestID else { return }
                 messages[index].reply = response
                 if response.nodes.isEmpty {
-                    guard template == .drawing else { return }
-                    guard let chart = CodexMermaid(response.message) else {
+                    guard template == .drawing || template == .explainer else { return }
+                    if let chart = CodexMermaid(response.message) {
+                        messages[index].mermaid = chart
+                    } else if template == .explainer {
+                        // Technical questions and missing data can produce a text answer.
+                        return
+                    } else {
                         throw CodexIssue.problem("回复中没有可编辑的图形。请重新编辑，要求返回完整的节点和连线。")
                     }
-                    messages[index].mermaid = chart
                 }
                 try await render(index,style:style,palette:palette,on:canvas,token:token)
             } catch {
@@ -277,6 +304,9 @@ final class CodexChatSession: ObservableObject {
         if let chart = messages[i].mermaid {
             progress = "正在转换 Mermaid…"
             preview = try await canvas.preview(chart)
+        } else if messages[i].template == .explainer {
+            progress = "正在检查图稿并排版…"
+            preview = try await canvas.explainerPreview(graph,palette:palette)
         } else {
             progress = "正在绘制预览…"
             preview = try await canvas.preview(graph,style:style,palette:palette)
@@ -284,7 +314,7 @@ final class CodexChatSession: ObservableObject {
         try Task.checkCancellation()
         guard requestID == token else { return }
         messages[i].preview = preview
-        messages[i].style = style == .auto ? (graph.layout ?? .flow) : style
+        messages[i].style = messages[i].template == .explainer ? .auto : (style == .auto ? graph.layout ?? .flow : style)
         messages[i].palette = palette
         messages[i].inserted = nil
         messages[i].issue = nil

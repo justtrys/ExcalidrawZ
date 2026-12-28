@@ -33,7 +33,15 @@ extension CodexRuntime {
         let imageCount: Int
 
         init(runtime: CodexRuntime, prompt: String?, imageCount: Int, template: CodexTemplate) {
-            operation = prompt == nil ? "catalog" : (template == .blank ? "verbatim" : template == .drawing ? "drawing" : "generate")
+            if prompt == nil { operation = "catalog" }
+            else {
+                switch template {
+                case .blank: operation = "verbatim"
+                case .drawing: operation = "drawing"
+                case .explainer: operation = "explainer"
+                case .styled: operation = "generate"
+                }
+            }
             model = runtime.model
             effort = runtime.effort
             self.prompt = prompt

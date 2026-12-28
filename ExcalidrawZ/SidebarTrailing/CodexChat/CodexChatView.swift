@@ -123,7 +123,7 @@ struct CodexChatView: View {
                 }.font(.callout).foregroundStyle(.orange).padding(.horizontal,14).padding(.bottom,6)
             }
             if let last = session.messages.last, !session.template.isBlank, !session.busy, connection.selected != nil,
-               last.route != connection.runtime.conversationScope {
+               !last.local, last.route != connection.runtime.conversationScope {
                 Label("已切换服务，仅带上当前提供方的对话。",systemImage:"arrow.triangle.2.circlepath")
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal,12)
             }
@@ -201,11 +201,14 @@ struct CodexChatView: View {
     private func answer(_ item: CodexChatSession.Message, reply: CodexDiagram) -> some View {
         HStack(spacing:6) {
             Label(item.model,systemImage:"sparkles").font(.callout.bold()).foregroundStyle(accent)
-            if item.template.isBlank {
+            if item.template.isBlank || item.template == .explainer {
                 Text(item.template.title).font(.caption).foregroundStyle(.secondary).fixedSize()
             }
         }
         if let chart = item.mermaid {
+            if item.template == .explainer {
+                Text("已在本机转换 Mermaid，保留原流程图布局。").font(.caption).foregroundStyle(.secondary)
+            }
             if !chart.summary.isEmpty { Text(verbatim:chart.summary).textSelection(.enabled).lineSpacing(3) }
             DisclosureGroup("Mermaid 源码") {
                 Text(verbatim:chart.source).font(.system(.caption,design:.monospaced)).textSelection(.enabled)
@@ -229,7 +232,7 @@ struct CodexChatView: View {
         if let preview = item.preview {
             draft(item,reply:reply,preview:preview)
         } else if (!reply.nodes.isEmpty || item.mermaid != nil) && !session.busy, let canvas {
-            Button("重新绘制预览") { session.redraw(item,as:reply.layout ?? .flow,on:canvas) }
+            Button("重新绘制预览") { session.redraw(item,as:item.template == .explainer ? .auto : reply.layout ?? .flow,on:canvas) }
         }
     }
 
@@ -243,15 +246,24 @@ struct CodexChatView: View {
                     Image(systemName:"arrow.up.left.and.arrow.down.right").font(.caption).foregroundStyle(.gray).padding(6)
                 }
         }.buttonStyle(.plain).help("放大预览")
+        if !preview.checks.isEmpty {
+            DisclosureGroup("有 \(preview.checks.count) 项建议核对") {
+                ForEach(preview.checks,id:\.self) { Text($0).fixedSize(horizontal:false,vertical:true) }
+            }.font(.caption).foregroundStyle(.secondary)
+        }
         HStack(spacing:6) {
             if item.mermaid != nil {
                 Label("可编辑流程图",systemImage:"square.on.square.dashed").foregroundStyle(.secondary)
             } else if let canvas {
                 Menu {
-                    Text("仅在本机重新排版，不调用模型")
-                    ForEach(CodexStyle.recipes) { style in
-                        Button { session.redraw(item,as:style,on:canvas) } label: {
-                            Label(style.title,systemImage:item.style == style ? "checkmark" : style.symbol)
+                    if item.template == .explainer {
+                        Text("本地换色，保留讲解图的构图与数据比例")
+                    } else {
+                        Text("仅在本机重新排版，不调用模型")
+                        ForEach(CodexStyle.recipes) { style in
+                            Button { session.redraw(item,as:style,on:canvas) } label: {
+                                Label(style.title,systemImage:item.style == style ? "checkmark" : style.symbol)
+                            }
                         }
                     }
                     Divider()
@@ -262,12 +274,25 @@ struct CodexChatView: View {
                             }
                         }
                     }
-                } label: { Label(item.style.title,systemImage:item.style.symbol) }
+                } label: {
+                    if item.template == .explainer {
+                        Label(CodexExplainer.title(reply.layout),systemImage:item.template.symbol)
+                    } else { Label(item.style.title,systemImage:item.style.symbol) }
+                }
                     .menuStyle(.borderlessButton).fixedSize().disabled(session.busy).help("在本机切换这张图的风格")
             }
             Spacer(minLength:0)
             if item.mermaid == nil {
                 Text("\(reply.nodes.count) 节点 · \(reply.edges.count) 连线").lineLimit(1).foregroundStyle(.secondary)
+            }
+            if item.template == .explainer && item.mermaid == nil {
+                Button {
+                    if let json = try? JSONEncoder().encode(reply) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(String(decoding:json,as:UTF8.self),forType:.string)
+                    }
+                } label: { Image(systemName:"doc.on.doc") }
+                .buttonStyle(.plain).help("复制图稿 JSON，可在 Skill 或本地预览中继续修改")
             }
             Button { preview.save() } label: { Image(systemName:"square.and.arrow.down") }
                 .buttonStyle(.plain).help("另存为 .excalidraw 文件")

@@ -8,13 +8,16 @@ if (installed['CFBundleIdentifier'],installed['CFBundleShortVersionString']) != 
     raise SystemExit('Set EXCALIDRAWZ_251 to an unmodified ExcalidrawZ 2.5.1.app')
 subprocess.run(['codesign','--verify','--deep','--strict',source.parent],check=True)
 testing = os.getenv('CODEX_CANVAS_TEST') == '1'
-build = Path('.build/native') / ('.build' if testing else 'production') / 'release'
+preview = os.getenv('CODEX_EXPLAINER_PREVIEW') == '1'
+if preview and testing: raise SystemExit('Choose one build configuration')
+build = Path('.build/native') / ('.build' if testing else 'preview' if preview else 'production') / 'release'
 inputs = (build/'ExcalidrawZ.build/sources').read_text()
 if any((name in inputs) != testing for name in ('CanvasSmoke.swift', 'LinkedFolderSmoke.swift')) or 'CodexChatView.swift' not in inputs:
     raise SystemExit('Unexpected sources for this configuration. Run compile.sh first.')
-stage = Path('.build/test-dist' if testing else '.build/dist')
+stage = Path('.build/test-dist' if testing else '.build/preview-dist' if preview else '.build/dist')
 stage.mkdir(parents=True,exist_ok=True)
 name = 'ExcalidrawZ Codex QA' if testing else 'ExcalidrawZ Codex'
+if preview: name = 'ExcalidrawZ Explainer Preview'
 dest = stage / (name+'.app')
 if dest.exists():
     previous=plistlib.loads((dest/'Contents/Info.plist').read_bytes())
@@ -25,6 +28,14 @@ app=dest/'Contents'
 res=app/'Resources'
 res.mkdir(parents=True)
 shutil.copy2('CodexBuild/WorksBridge.cjs',res/'WorksBridge.cjs')
+# Ship the reviewed contract, renderer and local examples only. Never execute
+# a copy selected by the user, a model or an external skill installation.
+skill = Path('CodexBuild/Skills/excalidraw-explainer')
+for relative in ['references/contract.md', 'scripts/board.js',
+                 *['assets/'+k+'.json' for k in ['flow','swimlane','experiment','architecture','timeline']]]:
+    target = res / 'Explainer' / relative
+    target.parent.mkdir(parents=True,exist_ok=True)
+    shutil.copy2(skill/relative,target)
 for palette in ('studio', 'lagoon', 'clay', 'monochrome'):
     sheet = Path('CodexBuild/Thumbnails') / ('recipes-' + palette + '.jpg')
     if sheet.exists(): shutil.copy2(sheet, res/sheet.name)
@@ -112,6 +123,9 @@ info.update(CFBundleExecutable='ExcalidrawZ',CFBundleIdentifier='io.github.justt
             CFBundleIconFile=installed['CFBundleIconFile'],NSHighResolutionCapable=True,LSMinimumSystemVersion='15.0',
             NSPrincipalClass='NSApplication',NSHumanReadableCopyright='ExcalidrawZ © Chocoford · Codex community build')
 if testing: info['CFBundleIdentifier'] += '.qa'
+if preview:
+    info['CFBundleIdentifier'] += '.explainerpreview'
+    for item in info.get('CFBundleDocumentTypes',[]): item['LSHandlerRank'] = 'None'
 (app/'Info.plist').write_bytes(plistlib.dumps(info))
 for target in [msal,dest]:
     subprocess.run(['codesign','--force','--sign','-','--timestamp=none',target],check=True)

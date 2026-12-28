@@ -12,6 +12,7 @@ struct CodexCanvas {
     struct Preview {
         let image: NSImage
         let elements: String
+        var checks: [String] = []
 
         /// Export only the proposed elements, never the source document or chat.
         func drawingData() throws -> Data {
@@ -199,18 +200,32 @@ struct CodexCanvas {
                                 scale:min(1.5, 6.0 / sqrt(Double(max(draft.nodes.count,1)))))
     }
 
+    func explainerPreview(_ draft: CodexDiagram, palette: CodexPalette) async throws -> Preview {
+        let scene = try await CodexExplainer.render(draft,palette:palette)
+        return try await render(prepared:scene,dense:false,scale:1.5)
+    }
+
     func preview(_ chart: CodexMermaid) async throws -> Preview {
         try await render(definition:chart.definition(), dense:false, scale:1.5)
     }
 
-    private func render(shapeJSON:String = "", definition:String = "", dense:Bool, scale:Double) async throws -> Preview {
+    private func render(shapeJSON:String = "", definition:String = "", prepared:CodexExplainer.Scene? = nil, dense:Bool, scale:Double) async throws -> Preview {
         try Task.checkCancellation()
         let core = try editor()
         let data = try await core.webView.callAsyncJavaScript("""
             const h = window.excalidrawZHelper;
             if (h.currentFileId !== target) return null;
             let elements, exportScale = scale;
-            if (definition) {
+            if (nativeJSON) {
+                elements = JSON.parse(nativeJSON);
+                if (!Array.isArray(elements) || !elements.length || elements.length > 512 ||
+                    elements.some(e => !["rectangle","diamond","ellipse","text","line","arrow"].includes(e.type)
+                        || e.link || e.fileId || e.isDeleted ||
+                        ![e.x,e.y,e.width,e.height].every(v => Number.isFinite(v) && Math.abs(v)<50000))) return "plan";
+                const extent = (key,size) => Math.max(...elements.map(e => e[key]+e[size])) -
+                    Math.min(...elements.map(e => e[key]));
+                exportScale = Math.min(scale,3600/Math.max(1,extent("x","width"),extent("y","height")));
+            } else if (definition) {
                 let converted;
                 try {
                     converted = await h.mermaidToElements(definition, {
@@ -298,10 +313,11 @@ struct CodexCanvas {
             });
             return { png:exported.blobData, elements:JSON.stringify(elements) };
             """, arguments: ["target":fileID,"shapeJSON":shapeJSON,"prefix":UUID().uuidString,
-                            "definition":definition,"dense":dense,"scale":scale], contentWorld: .page)
+                            "definition":definition,"nativeJSON":prepared?.elements ?? "","dense":dense,"scale":scale], contentWorld: .page)
         try Task.checkCancellation()
         _ = try editor()
         if let problem = data as? String {
+            if problem == "plan" { throw CodexIssue.problem("讲解图的图元无效，请检查图稿。画布未更改。") }
             throw CodexIssue.problem(problem == "size" ? "请将图分成每张最多 48 个节点、72 条连线。" :
                 "无法将 Mermaid 转成可编辑图形。请检查流程图语法，或重新生成。画布未更改。")
         }
@@ -310,7 +326,7 @@ struct CodexCanvas {
               let elements = result["elements"] else {
             throw CodexIssue.problem("预览生成失败，画布未更改。请重新生成。")
         }
-        return Preview(image: image, elements: elements)
+        return Preview(image:image,elements:elements,checks:prepared?.warnings ?? [])
     }
 
     /// The JS transaction is synchronous so a document change cannot interleave

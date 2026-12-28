@@ -50,7 +50,7 @@ struct CodexComposer: View {
     private var canSend: Bool {
         canvas != nil && !session.busy && !session.capturing && !session.importing &&
             !session.waitingForSelection && !preparing && session.hasContent && !incompatible &&
-            (session.reference == nil || allowed) && (connection.backend != .works || connection.selected != nil)
+            (session.reference == nil || allowed) && (session.canPreviewPlan || connection.backend != .works || connection.selected != nil)
     }
 
     var body: some View {
@@ -99,6 +99,12 @@ struct CodexComposer: View {
                     CodexPromptEditor(text:$session.input,focused:$focused,height:$inputHeight,
                                       addImages:session.add,submit:send).frame(height:inputHeight)
                 }
+                if let canvas, session.canPreviewPlan {
+                    Button { session.previewPlan(on:canvas,palette:connection.palette) } label: {
+                        Label("本地预览讲解图",systemImage:"eye")
+                    }.buttonStyle(.link).disabled(session.busy || session.importing || session.capturing)
+                        .help("直接解析图稿，不发送给模型。")
+                }
                 if let canvas, session.pastedChart != nil {
                     Button { session.previewLocally(on:canvas) } label: {
                         Label("本地预览 Mermaid",systemImage:"eye")
@@ -118,10 +124,10 @@ struct CodexComposer: View {
                         }.buttonStyle(.plain).disabled(session.applying).help("停止")
                     } else {
                         Button(action:send) {
-                            Image(systemName:"arrow.up.circle.fill").font(.system(size:27))
+                            Image(systemName:session.canPreviewPlan ? "eye.circle.fill" : "arrow.up.circle.fill").font(.system(size:27))
                                 .foregroundStyle(canSend ? accent : Color.secondary.opacity(0.35))
                         }.keyboardShortcut(.return,modifiers:.command).buttonStyle(.plain)
-                            .disabled(!canSend).help("发送 ⌘↩")
+                            .disabled(!canSend).help(session.canPreviewPlan ? "本地预览 ⌘↩" : "发送 ⌘↩")
                     }
                 }.font(.callout)
             }
@@ -144,7 +150,7 @@ struct CodexComposer: View {
                     Text(footer).lineLimit(1).truncationMode(.tail).help(footer)
                 }
                 Spacer(minLength:0)
-                Text("⌘↩ 发送").fixedSize()
+                Text(session.canPreviewPlan ? "⌘↩ 预览" : "⌘↩ 发送").fixedSize()
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal,5)
         }
         .padding(.horizontal,11).padding(.bottom,11).padding(.top,5)
@@ -176,6 +182,7 @@ struct CodexComposer: View {
         switch session.template {
         case .blank: return "写下你的原文，不附加提示词…"
         case .drawing: return "描述想画的内容，不限定风格…"
+        case .explainer: return "想讲清什么问题？可粘贴材料或图稿 JSON…"
         case .styled:
             if session.hasImages { return "描述需求，或直接发送重绘…" }
             return session.reference == nil ? "描述想法，或粘贴参考图…" : "你想怎样修改选区？"
@@ -184,6 +191,7 @@ struct CodexComposer: View {
 
     private var footer: String {
         if targeted { return "松开以添加参考图片" }
+        if session.canPreviewPlan { return "已识别图稿 · 仅在本机处理" }
         var parts = [String]()
         if !session.images.isEmpty { parts.append("\(session.images.count) 张图片") }
         if session.reference != nil { parts.append(session.withSnapshot ? "选区与截图" : "选区文字与布局") }
@@ -217,6 +225,7 @@ struct CodexComposer: View {
             Menu {
                 templateButton(.blank, label:"空白模板 · 原文直发")
                 templateButton(.drawing, label:"空白绘图 · 仅绘图格式")
+                templateButton(.explainer, label:"技术讲解 · 按问题构图")
                 Divider()
                 ForEach(CodexStyle.allCases) { style in
                     templateButton(.styled(style), label:style.title)

@@ -6,7 +6,10 @@ deps = base / 'packages'
 src = base / 'Sources'
 src.mkdir(parents=True, exist_ok=True)
 testing = os.getenv('CODEX_CANVAS_TEST') == '1'
+preview = os.getenv('CODEX_EXPLAINER_PREVIEW') == '1'
+if preview and testing: raise SystemExit('Choose one build configuration')
 app_folder = 'ExcalidrawZ Codex QA' if testing else 'ExcalidrawZ Codex'
+if preview: app_folder = 'ExcalidrawZ Explainer Preview'
 staged = set()
 def write(path, text):
     if path.parent == src: staged.add(path)
@@ -111,10 +114,11 @@ for p in Path('ExcalidrawZ').rglob('*.swift'):
     s=s.replace('defaultPort: UInt16 = 8490','defaultPort: UInt16 = 18490')
     if src/p.name in staged:
         raise ValueError('Duplicate file name in SwiftPM staging: '+p.name)
-    if testing:
-        s=s.replace('127.0.0.1:18487/', '127.0.0.1:28487/')
-        s=s.replace('port: UInt16 = 18487','port: UInt16 = 28487')
-        s=s.replace('defaultPort: UInt16 = 18490','defaultPort: UInt16 = 28490')
+    if testing or preview:
+        port = 38487 if preview else 28487
+        s=s.replace('127.0.0.1:18487/', f'127.0.0.1:{port}/')
+        s=s.replace('port: UInt16 = 18487',f'port: UInt16 = {port}')
+        s=s.replace('defaultPort: UInt16 = 18490',f'defaultPort: UInt16 = {port+3}')
         s=s.replace('appendingPathComponent("ExcalidrawZ Codex','appendingPathComponent("'+app_folder)
         s=s.replace('appending(path: "ExcalidrawZ Codex','appending(path: "'+app_folder)
     write(src/p.name,s)
