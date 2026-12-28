@@ -200,6 +200,27 @@ struct CodexCanvas {
                          pixels:pixels,includesImage:containsImage,canReplace:canReplace,director:recovered)
     }
 
+    var readyForHistory: Bool { (try? editor()) != nil }
+
+    /// Read only the previously inserted IDs, only on an explicit update.
+    /// The normal transaction checks the full stamp again at mutation time.
+    func verifiedStamp(_ saved: CodexHistoryTurn.Placement) async throws -> String {
+        try await ensureReadable()
+        let core = try editor()
+        let result = try await core.webView.callAsyncJavaScript(Self.signatureCode + """
+            const h = window.excalidrawZHelper;
+            if (h.currentFileId !== target || !h._api) return null;
+            const byID = new Map(h.getElements().map(e => [e.id,e]));
+            if (ids.some(id => !byID.has(id))) return null;
+            return JSON.stringify(ids.map(id => [id,signature(byID.get(id))]));
+            """,arguments:["target":fileID,"ids":saved.ids],contentWorld:.page)
+        guard let stamp = result as? String, CodexHistoryTurn.Placement(stamp:stamp,roles:saved.roles) == saved else {
+            throw CodexIssue.problem("画布上的原图已变动。请重新引用当前图形，或将这一版新增到画布。")
+        }
+        try await ensureReadable()
+        return stamp
+    }
+
     func reveal(_ stamp:String) async throws {
         let core = try editor()
         let result = try await core.webView.callAsyncJavaScript("""

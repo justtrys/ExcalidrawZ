@@ -165,6 +165,12 @@ qa = src/'CanvasSmoke.swift'
 if testing:
     write(qa, Path('CodexBuild/Tests/CanvasSmoke.swift').read_text())
     write(src/'DirectorSmoke.swift', Path('CodexBuild/Tests/DirectorSmoke.swift').read_text())
+    write(src/'HistorySmoke.swift', Path('CodexBuild/Tests/HistorySmoke.swift').read_text())
+    history = src/'CodexHistoryStore.swift'
+    write(history, history.read_text().replace(
+        'URL.applicationSupportDirectory.appendingPathComponent("ExcalidrawZ Codex QA",isDirectory:true)',
+        'URL(fileURLWithPath:UserDefaults.standard.string(forKey:"EZTestFixtures") ?? NSTemporaryDirectory(),isDirectory:true)'
+    ))
     write(src/'LinkedFolderSmoke.swift', Path('CodexBuild/Tests/LinkedFolderSmoke.swift').read_text())
     inspector = src/'InspectorPresentation.swift'
     anchor = '.modifier(ExcalidrawLibraryImporter(items: $librariesToImport))'

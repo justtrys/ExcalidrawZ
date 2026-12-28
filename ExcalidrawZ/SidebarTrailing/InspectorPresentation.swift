@@ -49,6 +49,17 @@ struct InspectorPresentationModifier: ViewModifier {
     @StateObject private var presentationModel = ExcalidrawPresentationModel()
     @State private var librariesToImport: [ExcalidrawLibrary] = []
 
+#if os(macOS) && CODEX_DESKTOP
+    @ObservedObject private var chatPreferences = AIChatPreferences.shared
+
+    private var historyDocument: String? {
+        guard let file = fileState.currentActiveFile, !file.isInTrash,
+              chatPreferences.effectiveAllowsFileAccess(for:file,lockState:lockedContentState.activeFileLockState)
+        else { return nil }
+        return CodexHistoryStore.key(for:file.aiConversationFileScope)
+    }
+#endif
+
     var shouldUseFloatingInspector: Bool {
         if appPreference.inspectorLayout == .floatingBar {
             return true
@@ -142,6 +153,9 @@ struct InspectorPresentationModifier: ViewModifier {
         )
 #endif
 #if os(macOS) && CODEX_DESKTOP
+        .task(id: historyDocument) {
+            await fileState.codexChat.attachHistory(to:fileState,locks:lockedContentState)
+        }
         .onChange(of: lockedContentState.activeFileLockState) { _, state in
             if state != .plaintext { fileState.codexChat.clear() }
         }

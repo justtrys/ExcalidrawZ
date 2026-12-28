@@ -184,6 +184,14 @@ enum CanvasSmoke {
                 note("PASS done")
                 exit(0)
             }
+            let historyPass = dir.appendingPathComponent("history-only")
+            if FileManager.default.fileExists(atPath:historyPass.path) {
+                let pass = UserDefaults.standard.string(forKey:"EZTestPass") ?? ""
+                try await exerciseHistory(pass,session:session,canvas:canvas,core:core,locks:locks,
+                                          render:render,shot:shot,note:note)
+                note("PASS done")
+                exit(0)
+            }
             try require(try await elements().isEmpty,"empty fixture")
             let gallery = dir.appendingPathComponent("styles")
             try FileManager.default.createDirectory(at:gallery,withIntermediateDirectories:true)

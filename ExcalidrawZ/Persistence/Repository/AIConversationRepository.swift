@@ -264,6 +264,11 @@ actor AIConversationRepository {
         to newScope: AIConversationFileScope
     ) async throws {
         guard oldScope != newScope else { return }
+#if os(macOS) && CODEX_DESKTOP
+        if let old = CodexHistoryStore.key(for:oldScope), let new = CodexHistoryStore.key(for:newScope), old != new {
+            try CodexHistoryStore(document:old).move(to:new)
+        }
+#endif
 
         let context = PersistenceController.shared.newTaskContext()
         try await context.perform {
@@ -590,6 +595,11 @@ actor AIConversationRepository {
     /// once the file's backing record or URL is gone, its scoped
     /// conversations should not remain resumable.
     func deleteConversations(forFileScope scope: AIConversationFileScope) async throws {
+#if os(macOS) && CODEX_DESKTOP
+        if scope.kind != .temporaryFile, let key = CodexHistoryStore.key(for:scope) {
+            try CodexHistoryStore(document:key).move(to:nil)
+        }
+#endif
         let blobs = try await deleteConversationRows {
             Self.fileScopePredicate(scope)
         }

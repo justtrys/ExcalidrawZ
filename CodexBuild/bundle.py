@@ -15,8 +15,9 @@ preview = director or explainer
 configuration = '.build' if testing else 'director' if director else 'preview' if preview else 'production'
 build = Path('.build/native') / configuration / 'release'
 inputs = (build/'ExcalidrawZ.build/sources').read_text()
-test_sources = ('CanvasSmoke.swift', 'DirectorSmoke.swift', 'LinkedFolderSmoke.swift')
-sidebar_sources = ('CodexChatView.swift', 'CodexDirector.swift', 'CodexDirectorViews.swift', 'CodexExplainer.swift')
+test_sources = ('CanvasSmoke.swift', 'DirectorSmoke.swift', 'HistorySmoke.swift', 'LinkedFolderSmoke.swift')
+sidebar_sources = ('CodexChatView.swift', 'CodexDirector.swift', 'CodexDirectorViews.swift', 'CodexExplainer.swift',
+                   'CodexHistoryStore.swift', 'CodexHistoryTurn.swift', 'CodexHistoryView.swift')
 if any((name in inputs) != testing for name in test_sources) or not all(name in inputs for name in sidebar_sources):
     raise SystemExit('Unexpected sources for this configuration. Run compile.sh first.')
 stage = Path('.build/test-dist' if testing else '.build/director-dist' if director else '.build/preview-dist' if preview else '.build/dist')
@@ -58,9 +59,9 @@ if not testing:
     binary = exe.read_bytes()
     if any(name.encode().split(b'.')[0] in binary for name in test_sources) or os.fsencode(Path.cwd()) in binary:
         raise SystemExit('Unexpected test code or local build paths in production executable')
-    for marker in ('CodexChatView', 'AI 绘图导演 v1', '继续这张导演图'):
+    for marker in ('CodexChatView', 'AI 绘图导演 v1', '继续这张导演图', 'CodexHistoryStore', 'CodexHistoryView'):
         if marker.encode() not in binary:
-            raise SystemExit('Missing drawing director code. Rebuild the app.')
+            raise SystemExit(f'Missing desktop feature: {marker}. Rebuild the app.')
     if not preview and b'127.0.0.1:18487/' not in binary:
         raise SystemExit('Expected the production editor endpoint.')
 msal=app/'Frameworks/MSAL.framework'
@@ -130,7 +131,7 @@ for key in list(info):
         del info[key]
 for item in info['CFBundleDocumentTypes']: item['LSHandlerRank']='Alternate'
 info.update(CFBundleExecutable='ExcalidrawZ',CFBundleIdentifier='io.github.justtrys.ExcalidrawZCodex',
-            CFBundleShortVersionString='2.7.4',CFBundleVersion='125.0',CFBundleName=name,
+            CFBundleShortVersionString='2.7.5',CFBundleVersion='126.0',CFBundleName=name,
             CFBundleDisplayName=name,CFBundleDevelopmentRegion='en',CFBundlePackageType='APPL',
             CFBundleIconFile=installed['CFBundleIconFile'],NSHighResolutionCapable=True,LSMinimumSystemVersion='15.0',
             NSPrincipalClass='NSApplication',NSHumanReadableCopyright='ExcalidrawZ © Chocoford · Codex community build')

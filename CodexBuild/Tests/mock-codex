@@ -33,6 +33,12 @@ if [ "$structured" = no ]; then
     exit 0
 fi
 prompt="$(cat)"
+case "$prompt" in
+    *"Current request: 测试历史默认隔离"*|*"Current request: 测试历史再次隔离"*)
+        [[ "$prompt" != *"历史订单示例"* ]] || exit 19 ;;
+    *"Current request: 测试仅本次带入"*)
+        [[ "$prompt" == *"历史订单示例"* && "$prompt" != *"100%_exact"* ]] || exit 20 ;;
+esac
 if [[ "$prompt" == *"AI 绘图导演 v1"* ]]; then
     grep -q '"sections"' "$schema" || exit 16
     if [[ "$prompt" == *"测试缺失"* ]]; then

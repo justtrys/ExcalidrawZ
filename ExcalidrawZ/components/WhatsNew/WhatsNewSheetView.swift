@@ -316,7 +316,7 @@ struct WhatsNewView: View {
 #if CODEX_DESKTOP
                 Text("ExcalidrawZ Codex " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
                     .font(.subheadline).foregroundStyle(.secondary)
-                Text("AI 绘图导演").font(.largeTitle.bold())
+                Text("对话历史").font(.largeTitle.bold())
 #else
                 Text(.localizable(.whatsNewTitle)).font(.largeTitle)
 #endif
@@ -357,11 +357,23 @@ struct WhatsNewView: View {
 #if os(macOS) && CODEX_DESKTOP
                     if let url = Bundle.main.url(forResource: "DirectorExample", withExtension: "png"),
                        let sample = NSImage(contentsOf: url) {
-                        Image(nsImage: sample)
-                            .resizable().scaledToFit()
-                            .accessibilityLabel("缓存命中直接返回，未命中时查询数据库，再写入缓存。")
-                            .padding(16)
-                            .background(.white, in: RoundedRectangle(cornerRadius: 14))
+                        VStack(spacing: 9) {
+                            HStack(spacing: 9) {
+                                Label("缓存查询", systemImage: "clock.arrow.circlepath").font(.headline)
+                                Spacer()
+                                ForEach(1...3, id: \.self) { index in
+                                    Text("第 \(index) 版").font(.caption.weight(.medium))
+                                        .foregroundStyle(index == 2 ? Color.white : Color.secondary)
+                                        .padding(.horizontal, 9).padding(.vertical, 4)
+                                        .background(index == 2 ? CodexStyle.auto.accent : Color.secondary.opacity(0.1), in: Capsule())
+                                }
+                            }
+                            Image(nsImage: sample).resizable().scaledToFit().frame(maxHeight: 138)
+                                .accessibilityLabel("缓存命中直接返回，未命中时查询数据库，再写入缓存。")
+                                .padding(8).frame(maxWidth: .infinity)
+                                .background(.white, in: RoundedRectangle(cornerRadius: 8))
+                        }.padding(12)
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
                             .overlay(RoundedRectangle(cornerRadius: 14).stroke(.primary.opacity(0.1)))
                     }
 #else

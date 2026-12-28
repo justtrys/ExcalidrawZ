@@ -20,19 +20,19 @@ extension WhatsNewView {
     func featuresContent() -> some View {
 #if os(macOS) && CODEX_DESKTOP
         WhatsNewFeatureRow(
-            title: "告诉 AI 想讲清楚什么",
-            description: "点右侧星光按钮，选「绘图导演」。描述读者和问题，AI 会梳理主线、安排布局、突出重点。",
-            icon: Image(systemName: "movieclapper")
+            title: "按画稿开启本机保存",
+            description: "在 Codex 或滴普 Works 打开「临时会话」旁的开关。重开画稿时，自动恢复之后保存的对话和预览。",
+            icon: Image(systemName: "internaldrive")
         )
         WhatsNewFeatureRow(
-            title: "在同一张图上继续改",
-            description: "点「调整」固定节点或更换重点。对比两版后再更新画布，按 ⌘Z 可整步撤销。",
-            icon: Image(systemName: "rectangle.split.2x1")
+            title: "找到上一版，接着画",
+            description: "点「对话历史」搜索、重命名或删除对话。选一版导演图继续修改，确认后再更新画布。",
+            icon: Image(systemName: "clock.arrow.circlepath")
         )
         WhatsNewFeatureRow(
-            title: "保存后也能接着画",
-            description: "重新打开文件，框选整张导演图，点「引用选区」和「继续这张导演图」。",
-            icon: Image(systemName: "arrow.uturn.forward.circle")
+            title: "你来决定何时带上前文",
+            description: "回看历史不调用模型。普通对话可单次勾选带入前文。原始附件和选区截图不会存入历史。",
+            icon: Image(systemName: "hand.raised")
         )
 #else
         // 2.5.1. Archive this and the 2.5.0 recap separately in a future release.
@@ -79,6 +79,23 @@ extension WhatsNewView {
                         featuresContent()
                     }
 #if os(macOS) && CODEX_DESKTOP
+                    WhatsNewVersionSection(version: "2.7.4") {
+                        WhatsNewFeatureRow(
+                            title: "告诉 AI 想讲清楚什么",
+                            description: "点右侧星光按钮，选「绘图导演」。描述读者和问题，AI 会梳理主线、安排布局、突出重点。",
+                            icon: Image(systemName: "movieclapper")
+                        )
+                        WhatsNewFeatureRow(
+                            title: "在同一张图上继续改",
+                            description: "点「调整」固定节点或更换重点。对比两版后再更新画布，按 ⌘Z 可整步撤销。",
+                            icon: Image(systemName: "rectangle.split.2x1")
+                        )
+                        WhatsNewFeatureRow(
+                            title: "保存后也能接着画",
+                            description: "重新打开文件，框选整张导演图，点「引用选区」和「继续这张导演图」。",
+                            icon: Image(systemName: "arrow.uturn.forward.circle")
+                        )
+                    }
                     WhatsNewVersionSection(version: "2.7.3") {
                         WhatsNewFeatureRow(
                             title: "空白绘图支持 Mermaid 流程图",

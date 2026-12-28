@@ -7,7 +7,7 @@ import AppKit
 @MainActor
 final class CodexChatSession: ObservableObject {
     struct Message: Identifiable {
-        let id = UUID()
+        var id = UUID()
         let prompt: String
         let model: String
         let route: String
@@ -31,6 +31,11 @@ final class CodexChatSession: ObservableObject {
         var pinned = Set<String>()
         var changes = [String]()
         var issue: String?
+        var restored = false
+        var omittedAttachments = false
+        var savedPlacement: CodexHistoryTurn.Placement?
+        var locator: String? { inserted ?? savedPlacement?.locator }
+        var canRender: Bool { mermaid != nil || reply?.nodes.isEmpty == false }
     }
 
     // Each window keeps the choice shown in its composer. Other windows
@@ -55,6 +60,7 @@ final class CodexChatSession: ObservableObject {
 
     func choose(_ choice: CodexTemplate, fill: String? = nil) {
         let insert = fill?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        if choice.isBlank || choice == .director { contextRoute = nil }
         if choice.isBlank || choice == .director || insert, let beforeExample { input = beforeExample }
         template = choice
         guard insert, let fill else { return }
@@ -76,6 +82,15 @@ final class CodexChatSession: ObservableObject {
     @Published private(set) var directorID: UUID?
     @Published private(set) var directorQuestionID: UUID?
     @Published var issue: String?
+    @Published private(set) var historyStore: CodexHistoryStore?
+    @Published private(set) var historyState = CodexHistoryStore.State()
+    @Published private(set) var historyThread: CodexHistoryStore.Summary?
+    @Published private(set) var historyIssue: String?
+    @Published private(set) var contextRoute: String?
+    @Published private(set) var transcriptID = UUID()
+    private var historyKey: String?
+    private var historyBlocked = false
+    private var permissionCheck: (() -> Bool)?
     private var work: Task<Void,Never>?
     private var requestID = UUID()
     private var importTask: Task<Void,Never>?
@@ -87,22 +102,38 @@ final class CodexChatSession: ObservableObject {
     var hasContent: Bool { !input.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !images.isEmpty || reference != nil }
 
     func clear() {
+        historyStore = nil
+        permissionCheck = nil
+        historyKey = nil
+        historyState = .init()
+        resetTranscript()
+    }
+
+    private func resetTranscript(keepingDraft: Bool = false) {
+        transcriptID = UUID()
+        contextRoute = nil
+        historyThread = nil
+        historyIssue = nil
+        historyBlocked = false
         documentToken = UUID()
-        stop()
+        stop(persist:false)
         importTask?.cancel()
         importing = false
-        images = []
-        removeReference()
+        if !keepingDraft {
+            images = []
+            removeReference()
+            beforeExample = nil
+            input = ""
+        }
         messages.removeAll()
-        beforeExample = nil
-        input = ""
         issue = nil
         lastInsert = nil
         directorID = nil
         directorQuestionID = nil
     }
 
-    func stop() {
+    func stop(persist: Bool = true) {
+        let wasBusy = busy
         requestID = UUID()
         work?.cancel()
         work = nil
@@ -111,6 +142,7 @@ final class CodexChatSession: ObservableObject {
         }
         progress = nil
         applying = false
+        if wasBusy && persist { saveHistory() }
     }
 
     func removeReference() {
@@ -187,7 +219,7 @@ final class CodexChatSession: ObservableObject {
         beforeExample = nil
         template = choice ?? message.template
         if template == .director {
-            directorID = message.directorParent
+            directorID = message.restored ? nil : message.directorParent
             directorQuestionID = nil
         }
         input = message.prompt
@@ -198,11 +230,13 @@ final class CodexChatSession: ObservableObject {
         issue = nil
     }
 
-    static func history(_ messages: [Message], for runtime: CodexRuntime) -> [CodexRuntime.Turn] {
+    static func history(_ messages: [Message], for runtime: CodexRuntime, includingRestored: Bool = false) -> [CodexRuntime.Turn] {
         let route = runtime.conversationScope
         // A raw turn stays private to that send, even after switching back
         // to a style that normally includes previous turns.
-        return messages.filter { !$0.local && $0.route == route && !$0.template.isBlank && $0.template != .director }.compactMap { item in
+        return messages.filter {
+            (includingRestored || !$0.restored) && !$0.local && $0.route == route && !$0.template.isBlank && $0.template != .director
+        }.compactMap { item in
             item.reply.map { CodexRuntime.Turn(prompt:item.prompt,reply:$0) }
         }
     }
@@ -272,19 +306,22 @@ final class CodexChatSession: ObservableObject {
             item.directorBoard = base.directorBoard
             item.pinned = base.pinned
         }
-        let history = template.isBlank || template == .director ? [] : Self.history(messages,for:runtime)
+        let history = template.isBlank || template == .director ? [] :
+            Self.history(messages,for:runtime,includingRestored:contextRoute == route)
+        contextRoute = nil
         issue = nil
         input = ""
         images = []
         removeReference()
         messages.append(item)
+        saveHistory()
         let index = messages.count-1
         let token = UUID()
         requestID = token
         progress = template == .director ? (base == nil ? "正在提炼主线与重点…" : "正在调整第 \(base?.revision ?? 1) 版…")
             : runtime.backend.title + (hasVisuals(item) ? " 正在读图…" : " 正在思考…")
         work = Task {
-            defer { if requestID == token { progress = nil; work = nil } }
+            defer { if requestID == token { progress = nil; work = nil; saveHistory() } }
             do {
                 var pixels = item.images.map(\.png)
                 if let pinned = item.reference {
@@ -328,25 +365,16 @@ final class CodexChatSession: ObservableObject {
     /// Initial generation, local imports and retries share the same preview path.
     /// A fresh preview cannot mutate the previously inserted version.
     private func render(_ i:Int, style:CodexStyle, palette:CodexPalette, on canvas:CodexCanvas, token:UUID) async throws {
-        guard let graph = messages[i].reply else { return }
-        let preview: CodexCanvas.Preview
-        if let chart = messages[i].mermaid {
-            progress = "正在转换 Mermaid…"
-            preview = try await canvas.preview(chart)
-        } else if messages[i].template == .director {
-            progress = "正在安排空间、检查重点与连线…"
-            preview = try await canvas.explainerPreview(graph,palette:palette)
-        } else if messages[i].template == .explainer {
-            progress = "正在检查图稿并排版…"
-            preview = try await canvas.explainerPreview(graph,palette:palette)
-        } else {
-            progress = "正在绘制预览…"
-            preview = try await canvas.preview(graph,style:style,palette:palette)
-        }
+        guard requestID == token, let graph = messages[i].reply else { return }
+        if messages[i].mermaid != nil { progress = "正在转换 Mermaid…" }
+        else if messages[i].template == .director { progress = "正在安排空间、检查重点与连线…" }
+        else if messages[i].template == .explainer { progress = "正在检查图稿并排版…" }
+        else { progress = "正在绘制预览…" }
+        let preview = try await Self.makePreview(messages[i],on:canvas,style:style,palette:palette)
         try Task.checkCancellation()
         guard requestID == token else { return }
         messages[i].preview = preview
-        if let plan = graph.director {
+        if let plan = graph.director, messages[i].revision == 0 {
             let board = messages[i].directorBoard
             let next = (messages.filter { $0.directorBoard == board }.map(\.revision).max() ?? 0) + 1
             let prior = directorParent(of:messages[i])
@@ -362,6 +390,8 @@ final class CodexChatSession: ObservableObject {
         messages[i].style = messages[i].template == .explainer || graph.director != nil ? .auto : (style == .auto ? graph.layout ?? .flow : style)
         messages[i].palette = palette
         messages[i].inserted = nil
+        messages[i].savedPlacement = nil
+        messages[i].placedRoles = [:]
         messages[i].issue = nil
     }
 
@@ -369,12 +399,13 @@ final class CodexChatSession: ObservableObject {
         guard !busy, message.template != .director || message.preview == nil,
               let graph = message.reply, !graph.nodes.isEmpty || message.mermaid != nil,
               let i = messages.firstIndex(where:{ $0.id == message.id }) else { return }
+        if message.preview == nil && message.local { saveHistory() }
         let token = UUID()
         requestID = token
         progress = "正在绘制预览…"
         issue = nil
         work = Task {
-            defer { if requestID == token { progress = nil; work = nil } }
+            defer { if requestID == token { progress = nil; work = nil; saveHistory() } }
             do {
                 try Task.checkCancellation()
                 try await render(i,style:style,palette:palette ?? message.palette,on:canvas,token:token)
@@ -389,13 +420,13 @@ final class CodexChatSession: ObservableObject {
 
     func apply(_ message: Message, canvas: CodexCanvas, replace: Bool) {
         guard !busy, let current = messages.first(where:{ $0.id == message.id }),
-              current.inserted == nil, let preview = current.preview else { return }
+              (current.locator == nil || (current.restored && !replace)), let preview = current.preview else { return }
         let ancestor = replace ? directorInsertion(for:current) : nil
         let prior = replace ? (ancestor?.inserted ?? current.reference?.stamp ??
             (current.template == .director ? nil : lastInsert)) : nil
         let reuse = preview.identities(reusing:ancestor?.placedRoles ?? [:])
         if replace {
-            guard prior != nil, ancestor != nil || current.reference?.canReplace != false else {
+            guard prior != nil || ancestor?.savedPlacement != nil, ancestor != nil || current.reference?.canReplace != false else {
                 issue = "选区包含锁定元素或与其他图形关联，请选择新增。"
                 return
             }
@@ -406,14 +437,18 @@ final class CodexChatSession: ObservableObject {
         let token = UUID()
         requestID = token
         work = Task {
-            defer { if requestID == token { applying = false; progress = nil; work = nil } }
+            defer { if requestID == token { applying = false; progress = nil; work = nil; saveHistory() } }
             do {
                 if replace && (current.reference != nil || ancestor?.reference != nil) { try await canvas.ensureReadable() }
+                var checked = prior
+                if let saved = ancestor?.savedPlacement { checked = try await canvas.verifiedStamp(saved) }
                 try Task.checkCancellation()
-                let stamp = try await canvas.apply(preview,replacing:prior,reuse:reuse)
+                let stamp = try await canvas.apply(preview,replacing:checked,reuse:reuse)
                 guard requestID == token, let i = messages.firstIndex(where: { $0.id == current.id }) else { return }
                 if current.template != .director { lastInsert = stamp }
                 messages[i].inserted = stamp
+                messages[i].savedPlacement = nil
+                messages[i].replacedBy = nil
                 messages[i].placedRoles = preview.roles.mapValues { reuse[$0] ?? $0 }
                 if let ancestor, let previous = messages.firstIndex(where:{ $0.id == ancestor.id }) {
                     messages[previous].replacedBy = current.id
@@ -430,7 +465,7 @@ final class CodexChatSession: ObservableObject {
 extension CodexChatSession {
     func directorParent(of item: Message) -> Message? {
         guard let id = item.directorParent else { return nil }
-        return messages.first { $0.id == id && $0.directorBoard == item.directorBoard && $0.preview != nil }
+        return messages.first { $0.id == id && $0.directorBoard == item.directorBoard && $0.reply?.director != nil }
     }
 
     /// Revising an older preview may branch the story. If its canvas copy
@@ -438,8 +473,9 @@ extension CodexChatSession {
     /// copy. A separately inserted copy never joins this chain.
     func currentPlacement(of item: Message) -> Message {
         var latest = messages.first { $0.id == item.id } ?? item
-        while let id = latest.replacedBy,
-              let next = messages.first(where:{ $0.id == id && $0.inserted != nil && $0.directorBoard == item.directorBoard }) {
+        var visited = Set<UUID>()
+        while let id = latest.replacedBy, visited.insert(id).inserted,
+              let next = messages.first(where:{ $0.id == id && $0.locator != nil && $0.directorBoard == item.directorBoard }) {
             latest = next
         }
         return latest
@@ -448,8 +484,9 @@ extension CodexChatSession {
     func directorInsertion(for item: Message) -> Message? {
         guard item.template == .director else { return nil }
         var ancestor = directorParent(of:item)
-        while let parent = ancestor {
-            if parent.inserted != nil { return currentPlacement(of:parent) }
+        var visited = Set<UUID>()
+        while let parent = ancestor, visited.insert(parent.id).inserted {
+            if parent.locator != nil { return currentPlacement(of:parent) }
             ancestor = directorParent(of:parent)
         }
         return nil
@@ -477,8 +514,7 @@ extension CodexChatSession {
         return context
     }
 
-    /// An explicit, complete selection is the only way to reconnect to a
-    /// saved drawing. Nothing is sent until the user requests a revision.
+    /// Reconnect directly from an explicit selection, even without saved history.
     func resumeDrawing(on canvas: CodexCanvas) {
         guard !busy, !capturing, !importing, let selected = reference,
               selected.fileID == canvas.fileID, let source = selected.director, selected.canReplace else { return }
@@ -488,7 +524,7 @@ extension CodexChatSession {
         issue = nil
         progress = "正在本地恢复选中的图…"
         work = Task {
-            defer { if requestID == token { progress = nil; work = nil } }
+            defer { if requestID == token { progress = nil; work = nil; saveHistory() } }
             do {
                 try await canvas.ensureReadable()
                 let preview = try await canvas.explainerPreview(source.graph,palette:source.palette)
@@ -558,6 +594,7 @@ extension CodexChatSession {
         plan.focus = focus
         if plan == previous.director && palette == message.palette {
             messages[index].pinned = pinned
+            saveHistory()
             continueDrawing(messages[index])
             return
         }
@@ -572,6 +609,160 @@ extension CodexChatSession {
             messages.append(edit)
             redraw(edit,as:.auto,on:canvas)
         } catch { issue = error.localizedDescription }
+    }
+}
+
+// MARK: - Drawing-scoped history
+
+extension CodexChatSession {
+    var canSwitchThread: Bool { !busy && !importing && !capturing }
+    var losingTemporaryMessages: Bool {
+        !messages.isEmpty && (historyIssue != nil || (!historyState.saving && messages.contains { !$0.restored }))
+    }
+
+    /// Called only after the inspector has checked the access and lock state.
+    func attachHistory(to files: FileState, locks: LockedContentStateStore) async {
+        guard let file = files.currentActiveFile, !file.isInTrash,
+              AIChatPreferences.shared.effectiveAllowsFileAccess(for:file,lockState:locks.activeFileLockState),
+              let key = CodexHistoryStore.key(for:file.aiConversationFileScope) else {
+            if historyStore != nil { clear() }
+            return
+        }
+        guard key != historyKey else { return }
+        let fileID = file.id
+        let token = documentToken
+        guard await LockedContentAIGuard.canAIRead(activeFile:file),
+              !Task.isCancelled, documentToken == token else { return }
+        let permitted = { [weak files, weak locks] in
+            guard let active = files?.currentActiveFile, let locks, active.id == fileID, !active.isInTrash else { return false }
+            return AIChatPreferences.shared.effectiveAllowsFileAccess(for:active,lockState:locks.activeFileLockState)
+        }
+        guard permitted(), key != historyKey else { return }
+        let store = CodexHistoryStore(document:key)
+        permissionCheck = permitted
+        historyStore = store
+        historyKey = key
+        do {
+            let state = try store.state()
+            // A delayed access check must not replace, or silently save, a temporary chat.
+            guard messages.isEmpty && !hasContent && canSwitchThread else {
+                if state.saving { historyIssue = "已保留当前临时对话。请从历史中打开已保存的对话或新建。" }
+                return
+            }
+            historyState = state
+            if state.saving, let id = state.current { try openHistory(id) }
+        } catch {
+            historyBlocked = true
+            historyIssue = error.localizedDescription
+        }
+    }
+
+    func setHistorySaving(_ saving: Bool) throws {
+        guard let store = historyStore, canSwitchThread, permissionCheck?() == true else { throw CodexHistoryStore.changed }
+        let state = try store.setSaving(saving,from:historyState)
+        // Unsent text and attachments remain in the composer on this drawing.
+        resetTranscript(keepingDraft:true)
+        historyState = state
+    }
+
+    func newConversation() {
+        guard canSwitchThread else { return }
+        do {
+            if let store = historyStore, permissionCheck?() == true {
+                let state = try store.state()
+                historyState = state.saving ? try store.select(nil,from:state) : state
+            }
+            resetTranscript()
+        } catch { historyIssue = error.localizedDescription }
+    }
+
+    func saveHistory() {
+        guard let store = historyStore, historyState.saving, !messages.isEmpty, !historyBlocked,
+              permissionCheck?() == true else { return }
+        do {
+            let (state,thread) = try store.save(messages.map(CodexHistoryTurn.init),replacing:historyThread,from:historyState)
+            historyState = state
+            historyThread = thread
+            historyIssue = nil
+        } catch {
+            historyBlocked = (error as? CodexIssue) == CodexHistoryStore.changed
+            historyIssue = error.localizedDescription
+        }
+    }
+
+    /// Browsing does not select the thread, update the canvas, or authorize model context.
+    func readHistory(_ id: UUID) throws -> (CodexHistoryStore.Summary,[Message]) {
+        guard let store = historyStore, permissionCheck?() == true else { throw CodexHistoryStore.changed }
+        let thread = try store.load(id)
+        return (thread.summary, try CodexHistoryTurn.restore(thread.turns))
+    }
+
+    func openHistory(_ id: UUID, continuing version: Message? = nil) throws {
+        guard let store = historyStore, canSwitchThread else { throw CodexHistoryStore.changed }
+        let (summary,restored) = try readHistory(id)
+        var items = restored
+        if let version {
+            guard let i = items.firstIndex(where:{ $0.id == version.id }), items[i].reply?.director != nil,
+                  version.preview != nil, version.reply == items[i].reply,
+                  items[i].route == connection.runtime.conversationScope else {
+                throw CodexIssue.problem("请先切回生成这张图的服务，并等待预览就绪。")
+            }
+            items[i].preview = version.preview
+        }
+        let state = try store.state()
+        historyState = state.saving ? try store.select(id,from:state) : state
+        resetTranscript()
+        historyThread = summary
+        messages = items
+        if let version { continueDrawing(version) }
+    }
+
+    func deleteHistory(_ thread: CodexHistoryStore.Summary?) throws {
+        guard let store = historyStore, canSwitchThread, permissionCheck?() == true else { throw CodexHistoryStore.changed }
+        let state = try store.delete(thread)
+        if let current = historyThread, thread == nil || current.id == thread?.id { resetTranscript(keepingDraft:true) }
+        // An action in another window cannot opt this transcript in to persistence.
+        if historyState.epoch == state.epoch || messages.isEmpty { historyState = state }
+        else { historyState.count = state.count }
+    }
+
+    func toggleContext(for runtime: CodexRuntime) {
+        contextRoute = contextRoute == runtime.conversationScope ? nil : runtime.conversationScope
+    }
+
+    static func makePreview(_ item: Message, on canvas: CodexCanvas, style: CodexStyle? = nil,
+                            palette: CodexPalette? = nil) async throws -> CodexCanvas.Preview {
+        if let chart = item.mermaid { return try await canvas.preview(chart) }
+        guard let graph = item.reply, !graph.nodes.isEmpty else { throw CodexHistoryStore.damaged }
+        if item.template == .director || item.template == .explainer {
+            return try await canvas.explainerPreview(graph,palette:palette ?? item.palette)
+        }
+        return try await canvas.preview(graph,style:style ?? item.style,palette:palette ?? item.palette)
+    }
+
+    /// LazyVStack asks only for visible previews. Rendering a stored version must
+    /// never increment a revision, select a director base or implicitly apply it.
+    func restorePreview(_ item: Message, on canvas: CodexCanvas) async {
+        guard item.restored, item.preview == nil, item.canRender, permissionCheck?() == true else { return }
+        let token = documentToken
+        do {
+            for _ in 0..<60 {
+                if canvas.readyForHistory { break }
+                try await Task.sleep(for:.milliseconds(100))
+            }
+            try Task.checkCancellation()
+            guard token == documentToken else { return }
+            let preview = try await Self.makePreview(item,on:canvas)
+            try Task.checkCancellation()
+            guard token == documentToken, permissionCheck?() == true,
+                  let i = messages.firstIndex(where:{ $0.id == item.id }), messages[i].preview == nil else { return }
+            messages[i].issue = nil
+            messages[i].preview = preview
+        } catch {
+            if !Task.isCancelled, token == documentToken, let i = messages.firstIndex(where:{ $0.id == item.id }) {
+                messages[i].issue = error.localizedDescription
+            }
+        }
     }
 }
 #endif

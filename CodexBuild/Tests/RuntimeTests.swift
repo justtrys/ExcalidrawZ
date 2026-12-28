@@ -141,6 +141,75 @@ enum RuntimeTests {
         print("PASS technical explainer contract isolation, Works envelope, five native layouts, four palettes and missing measurement context guard")
     }
 
+    private static func historyStore(in root: URL) throws {
+        let folder = root.appendingPathComponent("History")
+        let files = FileManager.default
+        let file = "local:file:///never-store-the-filename.excalidraw"
+        let first = CodexHistoryStore(document:file,folder:folder)
+        let second = CodexHistoryStore(document:"library:other",folder:folder)
+        let fresh = try first.state()
+        precondition(!fresh.saving && fresh.count == 0 && !files.fileExists(atPath:folder.path))
+        let turn = CodexHistoryTurn(id:UUID(),prompt:"缓存 100%_hit",model:"Test",route:"codex",template:"director",
+            style:.auto,palette:"studio",local:false,omittedAttachments:true,reply:nil,mermaid:false,
+            director:CodexDirector.example,board:UUID(),revision:1,parent:nil,pinned:["query"],changes:[],
+            placement:nil,replacedBy:nil,resumed:false,searchText:"查库 SQL")
+        precondition((try? first.save([turn],replacing:nil,from:fresh)) == nil)
+        let enabled = try first.setSaving(true,from:fresh)
+        let (state,header) = try first.save([turn],replacing:nil,from:enabled)
+        let loaded = try CodexHistoryStore(document:file,folder:folder).load(header.id)
+        let other = try second.state()
+        precondition(state.current == header.id && state.count == 1 && loaded.turns.first?.director == CodexDirector.example)
+        precondition(!other.saving && other.count == 0 && (try? second.load(header.id)) == nil)
+        try first.rename(header,to:"我的对话")
+        for term in ["我的对话","%_hit","查库","sql"] {
+            let result = try first.summaries(matching:term)
+            precondition(result.count == 1 && result.first?.id == header.id)
+        }
+        for term in ["director","'+ OR 1=1","%xxx","omittedAttachments"] {
+            let result = try first.summaries(matching:term)
+            precondition(result.isEmpty)
+        }
+        let path = folder.appendingPathComponent("history.sqlite")
+        let bytes = try Data(contentsOf:path)
+        let access = try files.attributesOfItem(atPath:path.path)[.posixPermissions] as? NSNumber
+        precondition(access?.intValue == 0o600 && bytes.range(of:Data("never-store-the-filename".utf8)) == nil)
+        print("PASS history is opt-in, drawing-scoped, private, searchable and durable across database connections")
+
+        let peer = CodexHistoryStore(document:file,folder:folder)
+        let (modified,latest) = try peer.save([turn],replacing:header,from:state)
+        precondition(latest.title == "我的对话" && (try? first.save([turn],replacing:header,from:state)) == nil)
+        let disabled = try first.setSaving(false,from:modified)
+        precondition(!disabled.saving && disabled.count == 1 && disabled.current == nil)
+        let again = try first.setSaving(true,from:disabled)
+        precondition(again.saving && again.current == nil && (try? peer.save([turn],replacing:latest,from:modified)) == nil)
+        let removed = try first.delete(latest)
+        precondition(removed.count == 0 && (try? peer.save([turn],replacing:latest,from:again)) == nil)
+        let (_,new) = try first.save([turn],replacing:nil,from:removed)
+        let (both,_) = try first.save([turn],replacing:nil,from:removed)
+        let switched = try first.select(new.id,from:both)
+        precondition(switched.current == new.id && switched.count == 2)
+        try first.move(to:"moved")
+        let moved = CodexHistoryStore(document:"moved",folder:folder)
+        let oldState = try first.state(), newState = try moved.state()
+        precondition(!oldState.saving && oldState.count == 0 && newState.current == new.id && newState.count == 2)
+        let cleared = try moved.delete(nil)
+        precondition(cleared.saving && cleared.count == 0 && cleared.current == nil)
+        try moved.move(to:nil)
+        let deleted = try moved.state()
+        precondition(!deleted.saving)
+        print("PASS history protects against stale saves, disable and re-enable, deletion, switching, moves and clearing")
+
+        let stamp = #"[["n1",{"label":"Never keep raw shapes","x":1,"y":2}]]"#
+        let mark = CodexHistoryTurn.Placement(stamp:stamp,roles:["start":"n1"])!
+        let disk = String(decoding:try JSONEncoder().encode(mark),as:UTF8.self)
+        let reordered = #"[["n1",{"y":2,"x":1,"label":"Never keep raw shapes"}]]"#
+        let edit = stamp.replacingOccurrences(of:"keep",with:"save")
+        precondition(!disk.contains("raw shapes") && mark.locator == #"[["n1"]]"#)
+        precondition(CodexHistoryTurn.Placement(stamp:reordered,roles:mark.roles) == mark && CodexHistoryTurn.Placement(stamp:edit,roles:mark.roles) != mark)
+        precondition(CodexHistoryTurn.Placement(stamp:stamp,roles:["start":"missing"]) == nil)
+        print("PASS history keeps only canvas identities and a content digest, independent of JSON key order")
+    }
+
     @MainActor
     static func main() async throws {
         setbuf(stdout,nil)
@@ -148,6 +217,7 @@ enum RuntimeTests {
         let dir = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try files.createDirectory(at:dir,withIntermediateDirectories:false)
         defer { try? files.removeItem(at:dir) }
+        try historyStore(in:dir)
         let fake = dir.appendingPathComponent("mock codex")
         func install(_ code:String) throws {
             try Data(("#!/bin/sh\nset -eu\n"+code).utf8).write(to:fake)
