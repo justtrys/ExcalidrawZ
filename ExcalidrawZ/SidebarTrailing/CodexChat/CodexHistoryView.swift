@@ -27,10 +27,16 @@ struct CodexHistoryBar: View {
                 }.buttonStyle(.plain).disabled(!session.canSwitchThread)
                     .help("查看当前画稿的本机历史和图稿版本")
                 Spacer(minLength:2)
-                Toggle(saving ? "本机保存" : "临时会话",isOn:Binding(get:{ saving },set:{ _ in confirming = true }))
+                Toggle(saving ? "本机保存" : "临时会话",isOn:Binding(get:{ saving },set:{ enabled in
+                    if session.messages.isEmpty { setSaving(enabled) }
+                    else { confirming = true }
+                }))
                     .toggleStyle(.switch).controlSize(.mini).fixedSize()
                     .disabled(!session.canSwitchThread)
-                    .help("仅为这份画稿保存后续对话。关闭后保留已有历史。")
+                    .accessibilityLabel("在本机保存对话")
+                    .accessibilityValue(saving ? "已开启" : "临时会话")
+                    .help(saving ? "默认在本机保存。关闭后这份画稿使用临时会话，已有历史保留。"
+                                 : "当前画稿使用临时会话。重新开启只保存之后的对话。")
             }.font(.callout)
             if let problem = session.historyIssue {
                 Text(problem).font(.caption).foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
@@ -46,18 +52,20 @@ struct CodexHistoryBar: View {
                     .help("仅本次发送，最多包含同一服务最近 6 轮普通对话。不包括空白模板、空白绘图和导演版本。")
             }
         }.padding(.horizontal,14).padding(.vertical,8)
-        .alert(saving ? "切换到临时会话？" : "在本机保存后续对话？",isPresented:$confirming) {
+        .alert(saving ? "切换到临时会话？" : "恢复本机保存？",isPresented:$confirming) {
             Button("取消",role:.cancel) {}
-            Button(saving ? "开始临时会话" : "开启并新建对话") {
-                do { try session.setHistorySaving(!saving) }
-                catch { session.issue = error.localizedDescription }
-            }
+            Button(saving ? "开始临时会话" : "保存后续对话") { setSaving(!saving) }
         } message: {
             Text((saving
-                ? "已保存的对话仍可从历史中打开。后续临时消息不会写入历史。"
-                : "仅为当前画稿保存文字、图稿和版本，重开时恢复。不会保存原始附件、选区截图或未发送的草稿。文字和图稿可能包含引用信息。")
+                ? "这份画稿会保持临时会话，直到你重新开启本机保存。已有历史保留，其他画稿不受影响。"
+                : "将为这份画稿新建对话，之后的文字和图稿版本会保存在本机。临时消息不会补存。")
                 + (session.losingTemporaryMessages ? "\n当前未保存的消息和预览将清空。" : ""))
         }
+    }
+
+    private func setSaving(_ enabled: Bool) {
+        do { try session.setHistorySaving(enabled) }
+        catch { session.issue = error.localizedDescription }
     }
 }
 
@@ -168,7 +176,7 @@ struct CodexHistoryView: View {
                     } else {
                         ContentUnavailableView(browser.query.isEmpty ? "还没有保存的对话" : "没有匹配的对话",
                                                systemImage:"bubble.left.and.bubble.right",
-                                               description:Text(browser.query.isEmpty ? "在聊天栏开启本机保存，后续对话和图稿版本就会出现在这里。" : "试试标题、提示词或图中的文字。"))
+                                               description:Text(emptyDescription))
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }
@@ -195,6 +203,13 @@ struct CodexHistoryView: View {
                          primaryButton:.destructive(Text(action.deletes ? "删除" : "继续")) { perform(action) },
                          secondaryButton:.cancel(Text("取消")))
         }
+    }
+
+    private var emptyDescription: String {
+        if !browser.query.isEmpty { return "试试标题、提示词或图中的文字。" }
+        return session.historyState.saving
+            ? "本机保存已开启。发送第一条消息后，对话和图稿版本就会出现在这里。"
+            : "当前是临时会话。回到聊天栏开启本机保存，可保存之后的对话。"
     }
 
     private var sidebar: some View {

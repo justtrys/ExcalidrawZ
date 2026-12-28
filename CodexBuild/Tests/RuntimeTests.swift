@@ -148,18 +148,19 @@ enum RuntimeTests {
         let first = CodexHistoryStore(document:file,folder:folder)
         let second = CodexHistoryStore(document:"library:other",folder:folder)
         let fresh = try first.state()
-        precondition(!fresh.saving && fresh.count == 0 && !files.fileExists(atPath:folder.path))
+        precondition(fresh.saving && fresh.count == 0 && fresh.current == nil)
+        let blank = try first.select(nil,from:fresh)
+        precondition(blank == fresh && !files.fileExists(atPath:folder.path))
+        precondition(!CodexHistoryStore.State().saving) // No file or permission attached.
         let turn = CodexHistoryTurn(id:UUID(),prompt:"缓存 100%_hit",model:"Test",route:"codex",template:"director",
             style:.auto,palette:"studio",local:false,omittedAttachments:true,reply:nil,mermaid:false,
             director:CodexDirector.example,board:UUID(),revision:1,parent:nil,pinned:["query"],changes:[],
             placement:nil,replacedBy:nil,resumed:false,searchText:"查库 SQL")
-        precondition((try? first.save([turn],replacing:nil,from:fresh)) == nil)
-        let enabled = try first.setSaving(true,from:fresh)
-        let (state,header) = try first.save([turn],replacing:nil,from:enabled)
+        let (state,header) = try first.save([turn],replacing:nil,from:fresh)
         let loaded = try CodexHistoryStore(document:file,folder:folder).load(header.id)
         let other = try second.state()
         precondition(state.current == header.id && state.count == 1 && loaded.turns.first?.director == CodexDirector.example)
-        precondition(!other.saving && other.count == 0 && (try? second.load(header.id)) == nil)
+        precondition(other.saving && other.count == 0 && (try? second.load(header.id)) == nil)
         try first.rename(header,to:"我的对话")
         for term in ["我的对话","%_hit","查库","sql"] {
             let result = try first.summaries(matching:term)
@@ -173,7 +174,23 @@ enum RuntimeTests {
         let bytes = try Data(contentsOf:path)
         let access = try files.attributesOfItem(atPath:path.path)[.posixPermissions] as? NSNumber
         precondition(access?.intValue == 0o600 && bytes.range(of:Data("never-store-the-filename".utf8)) == nil)
-        print("PASS history is opt-in, drawing-scoped, private, searchable and durable across database connections")
+        print("PASS history defaults on without an empty database, saves the first turn, and remains drawing-scoped and searchable")
+
+        let otherWindow = CodexHistoryStore(document:"library:other",folder:folder)
+        let beforeSwitch = try otherWindow.state()
+        let temporary = try second.setSaving(false,from:other)
+        let reopen = try CodexHistoryStore(document:"library:other",folder:folder).state()
+        precondition(!temporary.saving && reopen == temporary && reopen.count == 0)
+        precondition((try? otherWindow.save([turn],replacing:nil,from:beforeSwitch)) == nil)
+        precondition((try? second.save([turn],replacing:nil,from:temporary)) == nil)
+        try second.move(to:"library:renamed")
+        let renamed = CodexHistoryStore(document:"library:renamed",folder:folder)
+        let movedTemporary = try renamed.state()
+        precondition(!movedTemporary.saving && movedTemporary.count == 0)
+        let reenabled = try renamed.setSaving(true,from:movedTemporary)
+        let intact = try first.state()
+        precondition(reenabled.saving && reenabled.current == nil && reenabled.count == 0 && intact == state)
+        print("PASS explicit temporary mode survives reopening and moves without any chats; stale writers cannot opt back in")
 
         let peer = CodexHistoryStore(document:file,folder:folder)
         let (modified,latest) = try peer.save([turn],replacing:header,from:state)
@@ -191,12 +208,12 @@ enum RuntimeTests {
         try first.move(to:"moved")
         let moved = CodexHistoryStore(document:"moved",folder:folder)
         let oldState = try first.state(), newState = try moved.state()
-        precondition(!oldState.saving && oldState.count == 0 && newState.current == new.id && newState.count == 2)
+        precondition(oldState.saving && oldState.current == nil && oldState.count == 0 && newState.current == new.id && newState.count == 2)
         let cleared = try moved.delete(nil)
         precondition(cleared.saving && cleared.count == 0 && cleared.current == nil)
         try moved.move(to:nil)
         let deleted = try moved.state()
-        precondition(!deleted.saving)
+        precondition(deleted.saving && deleted.current == nil && deleted.count == 0)
         print("PASS history protects against stale saves, disable and re-enable, deletion, switching, moves and clearing")
 
         let stamp = #"[["n1",{"label":"Never keep raw shapes","x":1,"y":2}]]"#

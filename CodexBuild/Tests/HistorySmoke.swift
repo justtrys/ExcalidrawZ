@@ -1,4 +1,4 @@
-// Staged only in the isolated QA application. Three separate launches on a
+// Staged only in the isolated QA application. Four separate launches on a
 // disposable document and a mock executable exercise the real editor and disk.
 import SwiftUI
 import WebKit
@@ -66,17 +66,32 @@ extension CanvasSmoke {
         let newTitle = "订单流转与分层架构"
         switch pass {
         case "save":
-            try check(!session.historyState.saving && session.messages.isEmpty,"new drawings start temporary")
-            session.choose(.blank)
-            _ = try await send(privateText)
-            try check(!FileManager.default.fileExists(atPath:root.path),"temporary chat creates no database")
-            session.input = "draft-DO-NOT-PERSIST"
-            try session.setHistorySaving(true)
-            try check(session.messages.isEmpty && session.input == "draft-DO-NOT-PERSIST","opt-in preserves composer, excludes old turns")
+            try check(session.historyState.saving && session.messages.isEmpty,"new drawings default to local history")
+            try check(!FileManager.default.fileExists(atPath:root.path),"opening a drawing does not create the database")
+            try render("history-default",300,730)
+            let composing = CodexChatSession()
+            composing.input = "draft-DO-NOT-PERSIST"
+            await composing.attachHistory(to:canvas.fileState,locks:locks)
+            try check(composing.historyState.saving && composing.input == "draft-DO-NOT-PERSIST" &&
+                      !FileManager.default.fileExists(atPath:root.path),"access check preserves an unsent draft without storing it")
+            let late = CodexChatSession()
+            late.choose(.blank)
+            late.input = privateText
+            late.send(runtime:runtime,canvas:canvas,model:model)
+            try await wait { !late.busy }
+            await late.attachHistory(to:canvas.fileState,locks:locks)
+            try check(!late.historyState.saving && late.messages.count == 1,
+                      "access granted after sending keeps that transcript temporary")
+            try late.setHistorySaving(true)
+            try check(late.historyState.saving && late.messages.isEmpty && !FileManager.default.fileExists(atPath:root.path),
+                      "switching a late temporary transcript back to the default never backfills it")
             session.choose(.styled(.auto))
             let sample = try Data(contentsOf:Bundle.main.url(forResource:"DirectorExample",withExtension:"png")!)
             session.images = [try CodexImage(data:sample,name:"attachment-DO-NOT-PERSIST.png")]
             _ = try await send("历史订单示例，请画一张订单流程图")
+            let firstSave = try store.state()
+            try check(firstSave.count == 1 && firstSave.current == session.historyThread?.id,
+                      "first message saves automatically without using the switch")
             session.choose(.drawing)
             let chart = try await send("预览分层架构")
             try check(chart.mermaid != nil && chart.preview != nil,"Mermaid response is previewed before saving")
@@ -203,8 +218,17 @@ extension CanvasSmoke {
             let second = URL(fileURLWithPath:fixture).appendingPathComponent("second.excalidraw")
             try check(await files.requestActiveFileChange(.temporaryFile(second)),"switch to a second local drawing")
             try await wait { session.historyStore != nil && core.documentSyncController.currentLoadedFileID == second.absoluteString }
-            try check(session.messages.isEmpty && !session.historyState.saving && session.historyState.count == 0,
-                      "second drawing cannot see or inherit an opt-in from the first")
+            try check(session.messages.isEmpty && session.historyState.saving && session.historyState.count == 0,
+                      "a second drawing defaults on with its own empty history")
+            session.choose(.blank)
+            let secondCanvas = CodexCanvas(fileState:files,fileID:second.absoluteString)
+            session.input = "另一张画稿的第一条对话"
+            session.send(runtime:runtime,canvas:secondCanvas,model:model)
+            try await wait { !session.busy }
+            try check(session.historyState.count == 1 && session.historyThread != nil &&
+                      session.messages.last?.reply != nil,"second drawing also saves its first message automatically")
+            try session.setHistorySaving(false)
+            try render("history-temporary",300,730)
             session.input = "另一张画稿的临时草稿"
             try check(await files.requestActiveFileChange(original),"switch back to first drawing")
             try await wait { session.messages.count == 5 && core.documentSyncController.currentLoadedFileID == canvas.fileID }
@@ -223,12 +247,24 @@ extension CanvasSmoke {
             let hidden = try store.summaries(matching:privateText)
             try check(!state.saving && state.count == 2 && state.current == nil && hidden.isEmpty,
                       "continued temporary messages are absent on disk")
+            try check(await files.requestActiveFileChange(.temporaryFile(second)),"revisit the other drawing")
+            try await wait { session.historyStore != nil && core.documentSyncController.currentLoadedFileID == second.absoluteString }
+            try check(!session.historyState.saving && session.messages.isEmpty && session.historyState.count == 1,
+                      "an explicit switch to temporary does not discard saved threads or reopen them")
+            try check(await files.requestActiveFileChange(original),"return to temporary chat")
+            try await wait { session.historyStore != nil && core.documentSyncController.currentLoadedFileID == canvas.fileID }
+            try check(!session.historyState.saving && session.messages.isEmpty && session.historyState.count == 2,
+                      "temporary choice and counts are independent for each drawing")
+            _ = try await send(privateText)
+            session.input = "draft-DO-NOT-PERSIST"
+            try session.setHistorySaving(true)
+            try check(session.messages.isEmpty && session.input == "draft-DO-NOT-PERSIST",
+                      "returning to local saving keeps only the unsent draft")
             let list = try store.summaries()
             try session.deleteHistory(list[0])
             try check(try store.summaries().count == 1,"delete one thread only")
             try session.deleteHistory(nil)
             try check(try store.summaries().isEmpty,"clear all for the drawing")
-            try session.setHistorySaving(true)
             session.input = "未完成的问题"
             session.send(runtime:runtime,canvas:canvas,model:model)
             session.stop()
@@ -242,6 +278,16 @@ extension CanvasSmoke {
             try check(session.messages.isEmpty && session.input == "未发出的草稿","deleting the active history keeps the unsent composer")
             try session.setHistorySaving(false)
             try check(try await scene().count == edited.count,"deleting history preserves the edited canvas")
+            let disk = try Data(contentsOf:root.appendingPathComponent("history.sqlite"))
+            try check(!String(decoding:disk,as:UTF8.self).contains("DO-NOT-PERSIST"),"no temporary text or unsent input backfilled")
+
+        case "temporary":
+            try check(!session.historyState.saving && session.messages.isEmpty,
+                      "temporary mode survives a cold launch even on a drawing with no saved conversations")
+            session.choose(.blank)
+            _ = try await send(privateText)
+            let current = try store.state()
+            try check(current.count == 0 && current.current == nil,"temporary mode still avoids writes after relaunch")
         default: throw CodexHistoryStore.damaged
         }
     }

@@ -45,7 +45,7 @@ if [[ "$1" == "--director" ]]; then touch .build/QA/director-only; passes=(direc
 if [[ "$1" == "--history" ]]; then
     touch .build/QA/history-only
     cp ExcalidrawZ/Resources/template.excalidraw "$fixtures/second.excalidraw"
-    passes=(save restore verify)
+    passes=(save restore verify temporary)
 fi
 if [[ "$1" == "--bridge" ]]; then touch .build/QA/bridge-test; passes=(bridge); fi
 if [[ "$1" == "--folders" ]]; then touch .build/QA/folder-test; passes=(folders); fi

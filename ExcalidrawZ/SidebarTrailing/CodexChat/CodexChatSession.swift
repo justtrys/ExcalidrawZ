@@ -645,12 +645,15 @@ extension CodexChatSession {
         do {
             let state = try store.state()
             // A delayed access check must not replace, or silently save, a temporary chat.
-            guard messages.isEmpty && !hasContent && canSwitchThread else {
-                if state.saving { historyIssue = "已保留当前临时对话。请从历史中打开已保存的对话或新建。" }
+            guard messages.isEmpty else {
+                historyState.count = state.count
+                if state.saving { historyIssue = "当前临时对话不会补存。新建对话后将自动保存。" }
                 return
             }
             historyState = state
-            if state.saving, let id = state.current { try openHistory(id) }
+            // A draft typed during the check can start a new saved thread.
+            // Don't overwrite the draft or put it on disk before it's sent.
+            if state.saving, let id = state.current, !hasContent, canSwitchThread { try openHistory(id) }
         } catch {
             historyBlocked = true
             historyIssue = error.localizedDescription
@@ -659,7 +662,16 @@ extension CodexChatSession {
 
     func setHistorySaving(_ saving: Bool) throws {
         guard let store = historyStore, canSwitchThread, permissionCheck?() == true else { throw CodexHistoryStore.changed }
-        let state = try store.setSaving(saving,from:historyState)
+        // The current transcript can still be temporary if access was granted
+        // after a send. Start a fresh thread without rotating an already active
+        // setting (and invalidating other windows on this drawing).
+        let stored = try store.state()
+        let state: CodexHistoryStore.State
+        if stored.saving == saving {
+            state = saving ? try store.select(nil,from:stored) : stored
+        } else {
+            state = try store.setSaving(saving,from:historyState)
+        }
         // Unsent text and attachments remain in the composer on this drawing.
         resetTranscript(keepingDraft:true)
         historyState = state

@@ -14,6 +14,11 @@ final class CodexHistoryStore {
         var saving: Bool { epoch != nil }
     }
 
+    // A missing settings row means automatic saving. All windows use the same
+    // initial generation until the first write for this scope. An existing
+    // row with a NULL epoch is an explicit choice to stay temporary.
+    private static let automatic = State(epoch:UUID())
+
     struct Summary: Identifiable, Equatable {
         let id: UUID
         let version: UUID
@@ -64,8 +69,7 @@ final class CodexHistoryStore {
         guard db != nil || FileManager.default.fileExists(atPath:database.path) else { return }
         try connect()
         try transaction {
-            let source = try state()
-            guard source.saving || source.count > 0 else { return }
+            guard let source = try storedState() else { return }
             if let document {
                 let target = CodexHistoryStore(document:document,folder:database.deletingLastPathComponent()).scope
                 guard target != scope else { return }
@@ -165,17 +169,21 @@ final class CodexHistoryStore {
     }
 
     func state() throws -> State {
-        if db == nil && !FileManager.default.fileExists(atPath:database.path) { return State() }
+        try storedState() ?? Self.automatic
+    }
+
+    private func storedState() throws -> State? {
+        if db == nil && !FileManager.default.fileExists(atPath:database.path) { return nil }
         try connect()
         return try rows("""
             SELECT epoch,current,(SELECT count(*) FROM conversations WHERE scope=?) FROM documents WHERE scope=?
             """,[scope,scope]) { stmt in
                 State(epoch:UUID(uuidString:Self.text(stmt,0)),current:UUID(uuidString:Self.text(stmt,1)),
                       count:Int(sqlite3_column_int(stmt,2)))
-            }.first ?? State()
+            }.first
     }
 
-    /// Changing the opt-in invalidates every outstanding writer for this drawing.
+    /// Changing the mode invalidates every outstanding writer for this drawing.
     /// Re-enabling always starts a fresh thread, never backfills temporary text.
     func setSaving(_ enabled: Bool, from prior: State) throws -> State {
         try connect()
@@ -188,6 +196,7 @@ final class CodexHistoryStore {
     }
 
     func select(_ id: UUID?, from prior: State) throws -> State {
+        if id == nil, prior == Self.automatic, try storedState() == nil { return Self.automatic }
         try connect()
         return try transaction {
             guard let epoch = prior.epoch, try state().epoch == epoch else { throw Self.changed }
@@ -261,7 +270,12 @@ final class CodexHistoryStore {
                 try execute("INSERT INTO conversations VALUES(?,?,?,?,?,?,?)",
                             [scope,id.uuidString,version,first.defaultTitle,modified,String(turns.count),body])
             }
-            try execute("UPDATE documents SET current=? WHERE scope=?",[id.uuidString,scope])
+            // Create the settings row and select the first conversation in
+            // the same transaction. Opening a drawing alone leaves no record.
+            try execute("""
+                INSERT INTO documents(scope,epoch,current) VALUES(?,?,?)
+                ON CONFLICT(scope) DO UPDATE SET current=excluded.current
+                """,[scope,epoch.uuidString,id.uuidString])
             guard let summary = try summaries(id:id).first else { throw Self.changed }
             return (try state(),summary)
         }

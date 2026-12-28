@@ -20,18 +20,18 @@ extension WhatsNewView {
     func featuresContent() -> some View {
 #if os(macOS) && CODEX_DESKTOP
         WhatsNewFeatureRow(
-            title: "按画稿开启本机保存",
-            description: "在 Codex 或滴普 Works 打开「临时会话」旁的开关。重开画稿时，自动恢复之后保存的对话和预览。",
+            title: "从第一条消息开始保存",
+            description: "Codex 和滴普 Works 默认在本机保存对话与图稿版本。重开画稿即可接着画。",
             icon: Image(systemName: "internaldrive")
         )
         WhatsNewFeatureRow(
-            title: "找到上一版，接着画",
-            description: "点「对话历史」搜索、重命名或删除对话。选一版导演图继续修改，确认后再更新画布。",
-            icon: Image(systemName: "clock.arrow.circlepath")
+            title: "随时切换到临时会话",
+            description: "关闭聊天栏的「本机保存」即可。当前画稿会记住这个选择，其他画稿不受影响。",
+            icon: Image(systemName: "bubble.left.and.bubble.right")
         )
         WhatsNewFeatureRow(
-            title: "你来决定何时带上前文",
-            description: "回看历史不调用模型。普通对话可单次勾选带入前文。原始附件和选区截图不会存入历史。",
+            title: "保留已有历史和隐私选择",
+            description: "临时消息不会补存。已有历史仍可回看，原始附件和选区截图不会存入历史。",
             icon: Image(systemName: "hand.raised")
         )
 #else
@@ -79,6 +79,23 @@ extension WhatsNewView {
                         featuresContent()
                     }
 #if os(macOS) && CODEX_DESKTOP
+                    WhatsNewVersionSection(version: "2.7.5") {
+                        WhatsNewFeatureRow(
+                            title: "按画稿管理本机历史",
+                            description: "Codex 和滴普 Works 支持保存对话和图稿版本。重开画稿可恢复已保存的对话和预览。",
+                            icon: Image(systemName: "internaldrive")
+                        )
+                        WhatsNewFeatureRow(
+                            title: "找到上一版，接着画",
+                            description: "点「对话历史」搜索、重命名或删除对话。选一版导演图继续修改，确认后再更新画布。",
+                            icon: Image(systemName: "clock.arrow.circlepath")
+                        )
+                        WhatsNewFeatureRow(
+                            title: "你来决定何时带上前文",
+                            description: "回看历史不调用模型。普通对话可单次勾选带入前文。原始附件和选区截图不会存入历史。",
+                            icon: Image(systemName: "hand.raised")
+                        )
+                    }
                     WhatsNewVersionSection(version: "2.7.4") {
                         WhatsNewFeatureRow(
                             title: "告诉 AI 想讲清楚什么",

@@ -316,7 +316,7 @@ struct WhatsNewView: View {
 #if CODEX_DESKTOP
                 Text("ExcalidrawZ Codex " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
                     .font(.subheadline).foregroundStyle(.secondary)
-                Text("对话历史").font(.largeTitle.bold())
+                Text("对话历史默认保存").font(.largeTitle.bold())
 #else
                 Text(.localizable(.whatsNewTitle)).font(.largeTitle)
 #endif
